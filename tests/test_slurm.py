@@ -1,3 +1,4 @@
+import subprocess
 from unittest.mock import patch
 
 import pytest
@@ -22,6 +23,25 @@ def states(text, *job_ids):
 ])
 def test_states(text, expected):
     assert states(text) == {"12": expected}
+
+
+def test_slurm_without_the_log_file_field():
+    def old_sacct(command, **kwargs):
+        if any("stdout" in part for part in command):
+            raise subprocess.CalledProcessError(1, command)
+        return b"12|FAILED|00:00:05|1:0\n"
+
+    with patch("subprocess.check_output", side_effect=old_sacct):
+        [task] = Slurm().tasks(["12"])["12"]
+    assert (task.state, task.reason, task.log) == ("FAILED", "exit code 1", "")
+
+
+def test_active_counts_the_tasks_of_an_array():
+    out = b"12|RUNNING\n12|PENDING\n12|PENDING\n13|COMPLETING\n"
+    with patch("subprocess.check_output", return_value=out):
+        active = Slurm().active()
+    assert {i: str(s) for i, s in active.items()} == {
+        "12": "2 PENDING, 1 RUNNING", "13": "COMPLETING"}
 
 
 def test_unknown_job_is_missing():

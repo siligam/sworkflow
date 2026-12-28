@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess as sp
 from collections import Counter
+from dataclasses import dataclass
 
 # States a job doesn't leave any more. Everything else counts as still active,
 # so a state missing here never leads to a job being submitted twice.
@@ -55,6 +56,43 @@ class JobState:
         return ", ".join(f"{n} {state}" for state, n in self.counts.most_common())
 
 
+@dataclass(frozen=True)
+class Task:
+    """One row of ``sacct``: a job, or a task of a job array.
+
+    Attributes:
+        id: ID as Slurm writes it, e.g. ``"12"`` or ``"12_3"``.
+        state: Slurm state, e.g. ``"FAILED"``.
+        elapsed: Run time as Slurm writes it, e.g. ``"1-02:30:00"``.
+        exit_code: ``"code:signal"``, e.g. ``"1:0"``.
+        log: Path of the output file, ``""`` if Slurm doesn't tell.
+    """
+
+    id: str
+    state: str
+    elapsed: str = ""
+    exit_code: str = ""
+    log: str = ""
+
+    @property
+    def failed(self) -> bool:
+        return self.state in FAILED_STATES
+
+    @property
+    def ran(self) -> bool:
+        """``False`` for a job that was cancelled before it started."""
+        never = self.state == "CANCELLED" and self.elapsed == "00:00:00"
+        return self.state != "PENDING" and not never
+
+    @property
+    def reason(self) -> str:
+        """The exit code in words, ``""`` for 0."""
+        code, _, signal = self.exit_code.partition(":")
+        if signal.strip("0"):
+            return f"signal {signal}"
+        return f"exit code {code}" if code.strip("0") else ""
+
+
 class Slurm:
     """Runs the Slurm commands."""
 
@@ -70,6 +108,26 @@ class Slurm:
         """Cancel jobs, but only those that have not started."""
         sp.check_output(["scancel", "--state=PENDING", *job_ids])
 
+    def cancel(self, job_ids: list):
+        """Cancel jobs, waiting or running."""
+        # --quiet: no error for a job that ended in the meantime
+        sp.check_output(["scancel", "--quiet", *job_ids])
+
+    def active(self) -> dict:
+        """Ask ``squeue`` for the user's jobs that are waiting or running.
+
+        Unlike ``sacct`` it knows a job right after it was submitted.
+
+        Returns:
+            Maps job IDs to :class:`JobState`.
+        """
+        out = sp.check_output(["squeue", "--me", "--noheader", "--array", "--format=%F|%T"])
+        found = {}
+        for line in out.decode("utf-8").splitlines():
+            job_id, _, state = line.strip().partition("|")
+            found.setdefault(job_id, []).append(state)
+        return {job_id: JobState(*states) for job_id, states in found.items()}
+
     @staticmethod
     def has_accounting() -> bool:
         return shutil.which("sacct") is not None
@@ -80,24 +138,46 @@ class Slurm:
         Returns:
             Maps job IDs to :class:`JobState`. IDs unknown to Slurm are missing.
         """
+        return {i: state_of(rows) for i, rows in self._sacct(job_ids, "jobid,state").items()}
+
+    def tasks(self, job_ids) -> dict:
+        """Ask ``sacct`` for the states, run times, exit codes and log files.
+
+        Returns:
+            Maps job IDs to a list of :class:`Task`. IDs unknown to Slurm are
+            missing.
+        """
+        fields = "jobid,state,elapsed,exitcode"
+        try:
+            # an older Slurm doesn't know the log file and answers with an error
+            return self._sacct(
+                job_ids, fields + ",stdout", "--expand-patterns", stderr=sp.DEVNULL
+            )
+        except sp.CalledProcessError:
+            return self._sacct(job_ids, fields)
+
+    @staticmethod
+    def _sacct(job_ids, fields, *options, **kwargs):
         job_ids = list(dict.fromkeys(job_ids))
         if not job_ids:
             return {}
-        command = ["sacct", "-n", "-P", "-X", "--format=jobid,state"]
         out = sp.check_output(
-            [*command, "-j", ",".join(job_ids)],
+            ["sacct", "-n", "-P", "-X", *options, f"--format={fields}", "-j", ",".join(job_ids)],
             # don't cut the list of waiting array tasks short
             env={**os.environ, "SLURM_BITSTR_LEN": "0"},
+            **kwargs,
         )
         found = {}
         for line in out.decode("utf-8").splitlines():
-            row_id, _, state = line.strip().partition("|")
+            # the log file comes last, its name may have a "|" in it
+            row_id, _, rest = line.strip().partition("|")
+            state, *more = rest.split("|", 3)
             match = re.match(r"\d+", row_id)
             if not match or "." in row_id or not state:
                 continue
             # "CANCELLED by 1234" -> "CANCELLED"
-            found.setdefault(match[0], []).extend([state.split()[0]] * _tasks(row_id))
-        return {job_id: JobState(*states) for job_id, states in found.items()}
+            found.setdefault(match[0], []).append(Task(row_id, state.split()[0], *more))
+        return found
 
 
 class DryRun(Slurm):
@@ -109,6 +189,14 @@ class DryRun(Slurm):
 
     def cancel_pending(self, job_ids):
         print(shlex.join(["scancel", "--state=PENDING", *job_ids]))
+
+    def cancel(self, job_ids):
+        print(shlex.join(["scancel", "--quiet", *job_ids]))
+
+
+def state_of(tasks) -> JobState:
+    """Combine the rows of one job."""
+    return JobState(*(t.state for t in tasks for _ in range(_tasks(t.id))))
 
 
 def _tasks(row_id):
