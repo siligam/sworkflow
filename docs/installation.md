@@ -6,14 +6,14 @@
 - A working Slurm environment (`sbatch`, `squeue`, `sacct` available on PATH)
 - Optional: [Graphviz](https://graphviz.org) for PDF graph rendering
 
-!!! warning "Not on PyPI"
+!!! warning "Package name"
 
-    `pip install sworkflow` doesn't work. That name on PyPI belongs to a different, unrelated project.
+    The package is called `sworkflow-hpc` on PyPI, because `sworkflow` belongs to a different project there. The command and the Python import are still `sworkflow`.
 
 ## Install the latest release
 
 ```bash
-pip install git+https://github.com/siligam/sworkflow.git@v0.1.0
+pip install sworkflow-hpc
 ```
 
 ## Install from source

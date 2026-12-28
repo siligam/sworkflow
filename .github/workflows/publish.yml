@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -43,7 +43,7 @@ jobs:
   testpypi:
     if: contains(github.ref_name, 'rc')
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: testpypi
     permissions:
       id-token: write  # trusted publishing, no token needed
@@ -60,7 +60,7 @@ jobs:
   pypi:
     if: ${{ !contains(github.ref_name, 'rc') }}
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: pypi
     permissions:
       id-token: write  # trusted publishing, no token needed

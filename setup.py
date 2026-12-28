@@ -9,7 +9,7 @@ long_description = (here / "README.md").read_text(encoding="utf-8")
 
 setup(
     name="sworkflow-hpc",
-    version="0.1.0rc1",
+    version="0.1.0rc2",
     description="workflow for job dependency with slurm",
     long_description=long_description,
     long_description_content_type="text/markdown",
