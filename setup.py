@@ -41,7 +41,7 @@ setup(
         "Programming Language :: Python :: 3.15",
     ],
     author="Pavan Siligam",
-    author_email="pavan.siligam@gmail.com",
+    author_email="18737242+siligam@users.noreply.github.com",
     license="MIT",
     url="https://github.com/siligam/sworkflow",
 )
