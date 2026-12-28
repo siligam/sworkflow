@@ -71,6 +71,15 @@ Running `submit` again is refused, to avoid duplicate jobs; add `--force` to sub
 sworkflow -f workflow.yaml status
 ```
 
+For a failed job it also shows the exit code and the log file:
+
+```
+preprocess  1234  COMPLETED  00:02:29
+train  1235  FAILED  00:00:12
+    exit code 1  /work/project/slurm-1235.out
+postprocess  1236  PENDING
+```
+
 ## 6. Resume after a failure
 
 Fix the problem, then submit only what failed and what depends on it:
@@ -82,7 +91,13 @@ sworkflow -f workflow.yaml resume
 
 The rules are in the [CLI reference](cli.md#sworkflow-resume).
 
-To stop everything that is still waiting or running, use `sworkflow -f workflow.yaml cancel`.
+## 7. Cancel
+
+Cancel everything that is still waiting or running. It shows the jobs and asks first:
+
+```bash
+sworkflow -f workflow.yaml cancel
+```
 
 ## Using the `SFILE` environment variable
 
@@ -94,6 +109,8 @@ sworkflow vis
 sworkflow submit --dry-run
 sworkflow submit
 sworkflow status
+sworkflow resume
+sworkflow cancel
 ```
 
 ---
@@ -140,6 +157,7 @@ suite.visualize(as_ascii=True)      # print ASCII graph
 suite.submit()                       # submit; saves submit.yaml and submit.runs/run-001.yaml
 suite.update_status()                # query sacct for current state
 suite.resume()                       # submit only what failed or is missing
+suite.cancel()                       # cancel what is waiting or running, without asking
 ```
 
 `submit(dry_run=True)` prints the commands and returns fake IDs without storing them on the suite or writing a file.
@@ -153,6 +171,7 @@ suite.resume()                       # submit only what failed or is missing
 suite = sworkflow.Suite.load_yaml("submit.yaml")
 suite.update_status()
 print(suite.status)
+print(suite.tasks)      # run times, exit codes and log files
 ```
 
 ### Load from YAML

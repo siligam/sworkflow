@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Python **3.10+**
-- A working Slurm environment (`sbatch`, `sacct`, `scancel` available on PATH)
+- A working Slurm environment (`sbatch`, `sacct`, `squeue`, `scancel` available on PATH)
 - Optional: [Graphviz](https://graphviz.org) for PDF graph rendering
 
 !!! warning "Package name"
@@ -47,7 +47,7 @@ cd sworkflow
 sworkflow --help
 ```
 
-You should see the top-level help text listing the `vis`, `submit`, `resume`, and `status` subcommands.
+You should see the top-level help text listing the `vis`, `submit`, `resume`, `cancel`, and `status` subcommands.
 
 ## Optional: Graphviz
 

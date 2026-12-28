@@ -10,7 +10,7 @@ long_description = (here / "README.md").read_text(encoding="utf-8")
 setup(
     name="sworkflow-hpc",
     version="0.3.0",
-    description="workflow for job dependency with slurm",
+    description="Define Slurm job workflows in YAML or Python: check, submit, resume and cancel them with one command",
     long_description=long_description,
     long_description_content_type="text/markdown",
     python_requires=">=3.10",
@@ -44,4 +44,9 @@ setup(
     author_email="18737242+siligam@users.noreply.github.com",
     license="MIT",
     url="https://github.com/siligam/sworkflow",
+    project_urls={
+        "Documentation": "https://siligam.github.io/sworkflow/",
+        "Changelog": "https://siligam.github.io/sworkflow/changelog/",
+    },
+    keywords="slurm hpc workflow dependency sbatch",
 )

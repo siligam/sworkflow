@@ -56,8 +56,9 @@ Traditional Bash or "Python-flavored Bash" workflows for Slurm often suffer from
 - **Declarative workflow definition** – express dependencies in a dictionary or YAML file
 - **Visualization** – generate ASCII or graph-based DAGs before submission
 - **Python API & CLI** – use as a library or standalone tool
-- **Safer workflows** – prevents dependency cycles, ensures correct ordering
+- **Safer workflows** – rejects dependency cycles and unknown job names before anything is submitted
 - **Resume** – after a failure, submit only what failed and what depends on it
+- **Status and cancel** – see run times, exit codes and log files, or cancel the whole workflow with one command
 - **Config-driven** – define jobs in YAML for reuse and easy editing
 
 ---
