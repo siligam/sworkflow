@@ -38,19 +38,26 @@ for job in args[-1].split(","):
 """
 
 SCANCEL = HEAD + """
-assert args[0] in ("--state=PENDING", "--quiet")
-for job in args[1:]:
+only_waiting = args[0] == "--state=PENDING"
+jobs = args[1:] if only_waiting else args
+open("log", "a").write(" ".join(["scancel", *jobs]) + "\\n")
+if os.path.exists("stuck"):
+    sys.exit("scancel: error: no")
+ended = False
+for job in jobs:
     state = open("slurm/" + job).read()
-    if state == "PENDING" or (args[0] == "--quiet" and state == "RUNNING"):
+    if state == "PENDING" or (state == "RUNNING" and not only_waiting):
         open("slurm/" + job, "w").write("CANCELLED by 1")
-open("log", "a").write(" ".join(["scancel", *args[1:]]) + "\\n")
+    ended = ended or state not in ("PENDING", "RUNNING")
+if ended:
+    sys.exit("scancel: error: Invalid job id specified")
 """
 
 SQUEUE = HEAD + """
 print("7|RUNNING")  # not from this workflow
 for job in sorted(os.listdir("slurm")):
     state = open("slurm/" + job).read()
-    if state in ("PENDING", "RUNNING"):
+    if state in ("PENDING", "RUNNING", "COMPLETING"):
         print(job + "|" + state)
 """
 
@@ -348,10 +355,25 @@ def test_cancel_asks_first(slurm):
     slurm.started(CHAIN, "A", "B", "C")
     slurm.run("cancel", ok=False, answer="n\n")
     slurm.run("cancel", ok=False)  # nobody there to answer
-    assert "scancel --quiet 102 101 100" in slurm.run("cancel", "--dry-run")
+    assert "scancel 102 101 100" in slurm.run("cancel", "--dry-run")
     assert slurm.log() == []
     slurm.run("cancel", "--yes")
     assert len(slurm.log()) == 2
+
+
+def test_cancel_leaves_out_a_job_that_is_just_ending(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETING", B="RUNNING")
+    assert "A  100" not in slurm.run("cancel", "--yes")
+    assert slurm.log() == ["scancel 102 101", "scancel 102 101"]
+
+
+def test_failed_cancel_names_the_jobs_that_are_left(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETED", B="RUNNING")
+    with open("stuck", "w"):
+        pass
+    out = slurm.run("cancel", "--yes", ok=False)
+    assert "not cancelled: B, C" in out and "scancel: error: no" in out
+    assert "cancelled\n" not in out.replace("not cancelled", "")
 
 
 def test_cancel_before_submit(slurm):

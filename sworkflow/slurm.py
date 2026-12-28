@@ -108,15 +108,29 @@ class Slurm:
         """Cancel jobs, but only those that have not started."""
         sp.check_output(["scancel", "--state=PENDING", *job_ids])
 
-    def cancel(self, job_ids: list):
-        """Cancel jobs, waiting or running."""
-        # --quiet: no error for a job that ended in the meantime
-        sp.check_output(["scancel", "--quiet", *job_ids])
+    def cancel(self, job_ids: list) -> str:
+        """Cancel jobs, waiting or running.
+
+        Returns:
+            What ``scancel`` complained about, ``""`` if nothing. It also
+            complains about a job that ended in the meantime, and still
+            cancels the others.
+        """
+        for command in self._cancel_commands(job_ids):
+            result = sp.run(command, stderr=sp.PIPE)
+        return result.stderr.decode("utf-8").strip() if result.returncode else ""
+
+    @staticmethod
+    def _cancel_commands(job_ids):
+        # the waiting ones first: with `afterany` they would start as soon as
+        # the job before them is cancelled
+        return [["scancel", "--state=PENDING", *job_ids], ["scancel", *job_ids]]
 
     def active(self) -> dict:
         """Ask ``squeue`` for the user's jobs that are waiting or running.
 
-        Unlike ``sacct`` it knows a job right after it was submitted.
+        Unlike ``sacct`` it knows a job right after it was submitted. Jobs that
+        are just ending (``COMPLETING``) are left out.
 
         Returns:
             Maps job IDs to :class:`JobState`.
@@ -125,7 +139,8 @@ class Slurm:
         found = {}
         for line in out.decode("utf-8").splitlines():
             job_id, _, state = line.strip().partition("|")
-            found.setdefault(job_id, []).append(state)
+            if state != "COMPLETING":
+                found.setdefault(job_id, []).append(state)
         return {job_id: JobState(*states) for job_id, states in found.items()}
 
     @staticmethod
@@ -191,7 +206,9 @@ class DryRun(Slurm):
         print(shlex.join(["scancel", "--state=PENDING", *job_ids]))
 
     def cancel(self, job_ids):
-        print(shlex.join(["scancel", "--quiet", *job_ids]))
+        for command in self._cancel_commands(job_ids):
+            print(shlex.join(command))
+        return ""
 
 
 def state_of(tasks) -> JobState:

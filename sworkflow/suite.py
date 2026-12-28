@@ -236,15 +236,17 @@ class Suite:
 
         Returns:
             Dict mapping the names of the cancelled jobs to their job IDs.
+
+        Raises:
+            ValueError: If a job is still active afterwards.
         """
         jobs = {name: self.job_ids[name] for name in self.active()}
         if jobs:
             slurm = DryRun() if dry_run else Slurm()
-            ids = list(jobs.values())[::-1]
-            # the waiting ones first: with `afterany` they would start as soon
-            # as the job before them is cancelled
-            slurm.cancel_pending(ids)
-            slurm.cancel(ids)
+            complaint = slurm.cancel(list(jobs.values())[::-1])
+            left = self.active() if complaint else {}
+            if left:
+                raise ValueError(f"not cancelled: {', '.join(left)}\n{complaint}")
         return jobs
 
     def _execute(self, workflow, to_submit, kept=None, cancel=(), dry_run=False):

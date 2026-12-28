@@ -41,7 +41,7 @@ def test_active_counts_the_tasks_of_an_array():
     with patch("subprocess.check_output", return_value=out):
         active = Slurm().active()
     assert {i: str(s) for i, s in active.items()} == {
-        "12": "2 PENDING, 1 RUNNING", "13": "COMPLETING"}
+        "12": "2 PENDING, 1 RUNNING"}
 
 
 def test_unknown_job_is_missing():
