@@ -9,7 +9,7 @@ long_description = (here / "README.md").read_text(encoding="utf-8")
 
 setup(
     name="sworkflow-hpc",
-    version="0.2.0",
+    version="0.2.1",
     description="workflow for job dependency with slurm",
     long_description=long_description,
     long_description_content_type="text/markdown",
@@ -41,7 +41,7 @@ setup(
         "Programming Language :: Python :: 3.15",
     ],
     author="Pavan Siligam",
-    author_email="pavan.siligam@gmail.com",
+    author_email="18737242+siligam@users.noreply.github.com",
     license="MIT",
     url="https://github.com/siligam/sworkflow",
 )
