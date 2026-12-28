@@ -7,7 +7,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from sworkflow import cli
+from sworkflow import Suite, cli
 
 WORKFLOW = """\
 # my pipeline, please keep this comment
@@ -90,7 +90,7 @@ def test_failing_sacct_is_a_clean_error(run, command):
     write(WORKFLOW + "job_ids: {prep: '1', analyse: '2'}\n")
     fake("sacct", "exit 1")
     result = run("-f", "w.yaml", command)
-    if command == "vis":  # the graph itself doesn't need Slurm
+    if command == "vis":  # doesn't ask Slurm
         assert result.exit_code == 0
         assert "prep" in result.output
     else:
@@ -121,38 +121,49 @@ def test_submit_drops_the_cluster_name_from_the_job_id(run):
     fake("sbatch", 'echo "$@" >> calls; echo "42;levante"')
     result = run("-f", "w.yaml", "submit")
     assert result.exit_code == 0, result.output
-    assert yaml.safe_load(read())["job_ids"] == {"prep": "42", "analyse": "42"}
+    assert Suite.load_yaml("w.yaml").job_ids == {"prep": "42", "analyse": "42"}
     assert "--dependency=afterok:42 " in read("calls")
 
 
-def test_submit_keeps_the_rest_of_the_file(run):
+@pytest.mark.parametrize("old", ["", "job_ids: {prep: '1', analyse: '2'}\n"])
+def test_submit_leaves_the_workflow_file_alone(run, old):
+    write(WORKFLOW + old)
+    fake("sbatch", "echo 42")
+    for _ in range(2):
+        result = run("-f", "w.yaml", "submit", "--force")
+        assert result.exit_code == 0, result.output
+    assert read() == WORKFLOW + old
+    assert sorted(os.listdir("w.runs")) == ["run-001.yaml", "run-002.yaml"]
+    assert Suite.load_yaml("w.yaml").job_ids == {"prep": "42", "analyse": "42"}
+
+
+def test_run_file_content(run):
     write(WORKFLOW)
     fake("sbatch", "echo 42")
     run("-f", "w.yaml", "submit")
-    assert read().startswith(WORKFLOW)
-    run("-f", "w.yaml", "submit", "--force")
-    assert read().startswith(WORKFLOW)
-    assert read().count("job_ids:") == 1
-    assert yaml.safe_load(read())["job_ids"] == {"prep": "42", "analyse": "42"}
+    content = yaml.safe_load(read("w.runs/run-001.yaml"))
+    assert content["submitted"]
+    assert content["jobs"]["analyse"] == {
+        "id": "42",
+        "command": "sbatch --parsable --dependency=afterok:42 analyse.sh",
+    }
 
 
-@pytest.mark.parametrize(
-    "job_ids",
-    [
-        "job_ids: {prep: '1'}\n",
-        "job_ids:\n  prep: '1'\n\n",
-        "job_ids:\n# old run\n  prep: '1'\n",
-    ],
-)
-def test_submit_replaces_job_ids_in_the_middle_of_the_file(run, job_ids):
-    write(job_ids + WORKFLOW)
-    fake("sbatch", "echo 42")
-    result = run("-f", "w.yaml", "submit", "--force")
-    assert result.exit_code == 0, result.output
-    assert "please keep this comment" in read()
-    data = yaml.safe_load(read())
-    assert data["job_ids"] == {"prep": "42", "analyse": "42"}
-    assert data["dependency"] == {"analyse": "afterok:prep"}
+def test_answer_without_a_job_id_is_a_clean_error(run):
+    write(WORKFLOW)
+    fake("sbatch", "echo hello")
+    result = run("-f", "w.yaml", "submit")
+    assert result.exit_code == 1
+    assert "hello" in result.output
+
+
+def test_damaged_run_file_is_a_clean_error(run):
+    write(WORKFLOW)
+    os.mkdir("w.runs")
+    write("jobs: {prep: 12}\n", "w.runs/run-001.yaml")
+    result = run("-f", "w.yaml", "status")
+    assert result.exit_code == 1
+    assert "run-001.yaml" in result.output
 
 
 def test_empty_dependency_section(run):

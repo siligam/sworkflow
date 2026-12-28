@@ -41,7 +41,6 @@ class TestSuiteInit:
         s = Suite(dependency={})
         assert s.jobs == {}
         assert s.job_ids == {}
-        assert s.job_template == {}
         assert s.status == {}
         assert s.filename is None
 
@@ -90,63 +89,6 @@ class TestYamlRoundTrip:
 
 
 # ---------------------------------------------------------------------------
-# prepare_jobs
-# ---------------------------------------------------------------------------
-
-class TestPrepareJobs:
-    def test_sbatch_injected(self):
-        s = Suite(
-            dependency={"B": "afterok:A"},
-            jobs={"A": "a.sh", "B": "b.sh"},
-        )
-        s.prepare_jobs()
-        assert s.job_template["A"].startswith("sbatch")
-        assert s.job_template["B"].startswith("sbatch")
-
-    def test_parsable_injected(self):
-        s = Suite(
-            dependency={"B": "afterok:A"},
-            jobs={"A": "a.sh", "B": "b.sh"},
-        )
-        s.prepare_jobs()
-        assert "--parsable" in s.job_template["A"]
-        assert "--parsable" in s.job_template["B"]
-
-    def test_dependency_flag_injected_for_dependents(self):
-        s = Suite(
-            dependency={"B": "afterok:A"},
-            jobs={"A": "a.sh", "B": "b.sh"},
-        )
-        s.prepare_jobs()
-        assert "--dependency=afterok:{A}" in s.job_template["B"]
-
-    def test_no_dependency_flag_for_roots(self):
-        s = Suite(
-            dependency={"B": "afterok:A"},
-            jobs={"A": "a.sh", "B": "b.sh"},
-        )
-        s.prepare_jobs()
-        assert "--dependency" not in s.job_template["A"]
-
-    def test_default_command_used_for_missing_job(self):
-        s = Suite(
-            dependency={"B": "afterok:A"},
-            jobs={},  # no job definitions
-        )
-        s.prepare_jobs()
-        assert "sleep" in s.job_template["A"]
-        assert "sleep" in s.job_template["B"]
-
-    def test_sbatch_not_duplicated(self):
-        s = Suite(
-            dependency={"B": "afterok:A"},
-            jobs={"A": "sbatch a.sh", "B": "sbatch b.sh"},
-        )
-        s.prepare_jobs()
-        assert s.job_template["A"].count("sbatch") == 1
-
-
-# ---------------------------------------------------------------------------
 # submit (mocked)
 # ---------------------------------------------------------------------------
 
@@ -185,35 +127,19 @@ class TestSubmit:
         with patch("subprocess.check_output", side_effect=fake_sp):
             s.submit()
 
-        assert outfile.exists()
-        with open(outfile) as f:
-            data = yaml.safe_load(f)
-        assert "job_ids" in data
+        assert yaml.safe_load(outfile.read_text()) == {
+            "dependency": SIMPLE_DEP,
+            "jobs": SIMPLE_JOBS,
+        }
+        assert Suite.load_yaml(str(outfile)).job_ids == s.job_ids
 
     def test_submission_order_respects_dependencies(self, tmp_path):
         s = Suite(dependency=SIMPLE_DEP, jobs=SIMPLE_JOBS)
         s.filename = str(tmp_path / "out.yaml")
-        submitted_names = []
-        counter = {"n": 0}
-
-        def fake_sp(cmd, *a, **kw):
-            counter["n"] += 1
-            return f"{counter['n']}00".encode()
-
-        original_prepare = s.prepare_jobs
-
-        def tracking_prepare():
-            original_prepare()
-            # record the topological order from job_template
-            submitted_names.extend(s.job_template.keys())
-
-        s.prepare_jobs = tracking_prepare
-
-        with patch("subprocess.check_output", side_effect=fake_sp):
+        with patch("subprocess.check_output", side_effect=_counter_sp()) as sp:
             s.submit()
-
-        assert submitted_names.index("preprocess") < submitted_names.index("train")
-        assert submitted_names.index("train") < submitted_names.index("postprocess")
+        scripts = [c.args[0][-1] for c in sp.call_args_list]
+        assert scripts == ["preprocess.sh", "train.sh", "postprocess.sh"]
 
     def test_dry_run_does_not_call_sbatch(self, tmp_path):
         s = Suite(dependency=SIMPLE_DEP, jobs=SIMPLE_JOBS)
@@ -238,14 +164,12 @@ class TestGraph:
     def test_returns_digraph(self):
         import graphviz
         s = make_suite()
-        with patch.object(s, "update_status"):
-            g = s.graph()
+        g = s.graph()
         assert isinstance(g, graphviz.Digraph)
 
     def test_node_count(self):
         s = make_suite()
-        with patch.object(s, "update_status"):
-            g = s.graph()
+        g = s.graph()
         src = str(g)
         # One node per job
         for name in ["preprocess", "train", "postprocess"]:
@@ -253,8 +177,7 @@ class TestGraph:
 
     def test_edges_reflect_dependencies(self):
         s = make_suite()
-        with patch.object(s, "update_status"):
-            g = s.graph()
+        g = s.graph()
         src = str(g)
         # preprocess -> train and train -> postprocess edges
         assert "preprocess" in src
@@ -322,7 +245,7 @@ class TestJobValidation:
             jobs={"preprocess": "p.sh", "b": "b.sh"},
         )
         with pytest.raises(ValueError, match="prepocess"):
-            s.prepare_jobs()
+            s.workflow()
 
     def test_typo_submits_nothing(self, tmp_path):
         s = Suite(
@@ -380,8 +303,7 @@ class TestSubmitSafety:
         with patch("subprocess.check_output", side_effect=flaky):
             with pytest.raises(RuntimeError):
                 s.submit()
-        saved = yaml.safe_load(path.read_text())["job_ids"]
-        assert set(saved) == {"preprocess", "train"}
+        assert set(Suite.load_yaml(str(path)).job_ids) == {"preprocess", "train"}
 
     def test_nothing_saved_when_first_job_fails(self, tmp_path):
         path = tmp_path / "out.yaml"
@@ -390,7 +312,7 @@ class TestSubmitSafety:
         with patch("subprocess.check_output", side_effect=RuntimeError):
             with pytest.raises(RuntimeError):
                 s.submit()
-        assert not path.exists()
+        assert list(tmp_path.iterdir()) == []
 
     def test_braces_in_user_command_untouched(self, tmp_path):
         s = Suite(
@@ -415,24 +337,6 @@ class TestSubmitSafety:
 # ---------------------------------------------------------------------------
 
 class TestCommandRewrite:
-    def test_flags_go_after_sbatch_when_not_first_token(self):
-        s = Suite({"b": "afterok:a"}, {"a": "a.sh", "b": "env X=1 sbatch b.sh"})
-        s.prepare_jobs()
-        assert s.job_template["b"].startswith(
-            "env X=1 sbatch --parsable '--dependency=afterok:{a}' b.sh"
-        )
-
-    @pytest.mark.parametrize("flag", ["--dependency=afterok:9", "-d afterok:9"])
-    def test_own_dependency_flag_conflicts_with_entry(self, flag):
-        s = Suite({"b": "afterok:a"}, {"a": "a.sh", "b": f"sbatch {flag} b.sh"})
-        with pytest.raises(ValueError, match="own --dependency"):
-            s.prepare_jobs()
-
-    def test_own_dependency_flag_kept_when_no_entry(self):
-        s = Suite({"b": "afterok:a"}, {"a": "sbatch --dependency=afterok:9 a.sh", "b": "b.sh"})
-        s.prepare_jobs()
-        assert s.job_template["a"].count("--dependency") == 1
-
     def test_existing_slurm_job_id_passed_through(self, tmp_path, capsys):
         s = Suite({"b": "afterok:123456"}, {"b": "b.sh"})
         s.submit(dry_run=True)
@@ -487,15 +391,14 @@ class TestStatusProbe:
 class TestVisualize:
     def test_ascii_is_local(self, capsys):
         s = make_suite()
-        with patch.object(s, "update_status"):
-            s.visualize()
+        s.visualize()
         out = capsys.readouterr().out
         assert "train  <- preprocess" in out
 
     def test_pdf_named_after_workflow_file(self):
         s = make_suite()
         s.filename = "dir/my_wf.yaml"
-        with patch.object(s, "update_status"), patch("graphviz.Digraph.render") as r:
+        with patch("graphviz.Digraph.render") as r:
             s.visualize(as_ascii=False, view_pdf=False)
         assert r.call_args.args[0] == "my_wf-graph"
 
@@ -503,7 +406,7 @@ class TestVisualize:
 def test_visualize_pdf_returns_rendered_path():
     s = make_suite()
     s.filename = "wf.yaml"
-    with patch.object(s, "update_status"), patch(
+    with patch(
         "graphviz.Digraph.render", return_value="wf-graph.pdf"
     ):
         assert s.visualize(as_ascii=False, view_pdf=False) == "wf-graph.pdf"
@@ -518,7 +421,7 @@ def test_visualize_pdf_failure_leaves_no_source_file(tmp_path, monkeypatch):
         Path(name).write_text("digraph {}")  # what graphviz does before running dot
         raise RuntimeError("dot missing")
 
-    with patch.object(s, "update_status"), patch("graphviz.Digraph.render", render):
+    with patch("graphviz.Digraph.render", render):
         with pytest.raises(RuntimeError):
             s.visualize(as_ascii=False, view_pdf=False)
     assert list(tmp_path.iterdir()) == []

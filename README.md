@@ -82,14 +82,15 @@ jobs:
 - **Visualization** – generate ASCII or graph-based DAGs before submission
 - **Python API & CLI** – use as a library or standalone tool
 - **Safer workflows** – rejects dependency cycles and unknown job names before anything is submitted, ensures correct ordering
+- **Resume** – after a failure, submit only what failed and what depends on it
 - **Config-driven** – define jobs in YAML for reuse and easy editing
 
 ---
 
 ## 📦 Prerequisites
 
-- Python **3.9+** (uses `graphlib.TopologicalSorter`)
-- A working Slurm environment (`sbatch`, `squeue`, `sacct` available)
+- Python **3.10+**
+- A working Slurm environment (`sbatch`, `sacct`, `scancel` available)
 - Optional: [Graphviz](https://graphviz.org) for advanced graph visualization
 
 ---
@@ -147,11 +148,14 @@ sworkflow -f workflow.yaml vis
 # Dry-run first to verify the generated sbatch commands
 sworkflow -f workflow.yaml submit --dry-run
 
-# Submit for real — job IDs are saved back to workflow.yaml
+# Submit for real — job IDs are saved in workflow.runs/run-001.yaml
 sworkflow -f workflow.yaml submit
 
-# Check job status (reads saved job IDs from workflow.yaml)
+# Check job status
 sworkflow -f workflow.yaml status
+
+# After a failure: submit only what failed and what depends on it
+sworkflow -f workflow.yaml resume
 ```
 
 ## 🧾 YAML schema (quick reference)
@@ -174,8 +178,8 @@ mapping. You may also pass raw sbatch flags directly (e.g., `--array=... --wrap=
 If the command already contains `sbatch` (even after a prefix such as `env X=1 sbatch job.sh`), the flags are
 inserted right after it. A job that sets its own `--dependency` *and* has a `dependency` entry is rejected.
 
-**Job names:** every name used under `dependency` must also be defined under `jobs`. Avoid names that
-end in `_<number>` (e.g. `step_2`): in a dependency that is read as task 2 of job array `step`.
+**Job names:** every name used under `dependency` must also be defined under `jobs`. `step_2` means the
+job `step_2` if there is one, and otherwise task 2 of job array `step`.
 Names made only of digits are not allowed, since a bare number refers to an existing Slurm job ID.
 
 ---
@@ -201,14 +205,15 @@ jobs = {
 suite = sworkflow.Suite(dependency, jobs)
 
 suite.visualize(as_ascii=True)
-suite.submit()           # submits jobs; saves job IDs to submit.yaml
+suite.submit()           # submits jobs; saves submit.yaml and submit.runs/run-001.yaml
 suite.update_status()    # queries sacct and populates suite.status
+suite.resume()           # submits only what failed or is missing
 ```
 
 `submit(dry_run=True)` prints the commands and returns fake job IDs without storing them or writing any file.
-A suite that already has `job_ids` refuses a second `submit()` (to avoid duplicate jobs); pass `force=True` to override.
+A suite that was submitted before refuses a second `submit()` (to avoid duplicate jobs); pass `force=True` to override.
 
-After `submit()`, job IDs are persisted to a YAML file (defaults to `submit.yaml`, or the file the suite was loaded from). You can reload a previously submitted workflow to check status:
+`submit()` saves a suite without a file as `submit.yaml` and records the job IDs in `submit.runs/`. You can reload a previously submitted workflow to check status:
 
 ```python
 suite = sworkflow.Suite.load_yaml("submit.yaml")
@@ -274,7 +279,7 @@ All standard Slurm dependency conditions are supported:
 | `singleton` | Run once no other job with the same name is running |
 
 Multiple predecessors are colon-separated: `afterok:B:C` means run after both B and C succeed.
-Combine conditions with `,` (**all** must be satisfied, e.g. `afterok:A,afternotok:B`) or `?` (**any** one is enough).
+Combine conditions with `,` (**all** must be satisfied, e.g. `afterok:A,afternotok:B`) or `?` (**any** one is enough); Slurm accepts only one of the two in a dependency.
 Append `+n` to delay a dependency by `n` minutes, e.g. `after:B+1`.
 All referenced predecessors must be defined under `jobs`; an unknown name is an error.
 An all-digit token such as `afterok:123456` refers to an existing Slurm job and is passed through as-is.
@@ -339,7 +344,7 @@ sworkflow -f workflow.yaml vis [--pdf] [--rankdir LR|RL|TB|BT]
 
 ### `sworkflow submit`
 
-Submit all jobs to Slurm in dependency order. Job IDs are written back to the YAML file on completion so `status` can find them; comments and layout of the file are kept.
+Submit all jobs to Slurm in dependency order. The job IDs go into a new file in the folder `<workflow-name>.runs`, e.g. `workflow.runs/run-001.yaml`, together with the commands and the time. The workflow file itself is not changed.
 
 ```bash
 sworkflow -f workflow.yaml submit [--dry-run] [--force]
@@ -347,14 +352,42 @@ sworkflow -f workflow.yaml submit [--dry-run] [--force]
 
 | Option | Description |
 |--------|-------------|
-| `--dry-run` | Print the sbatch commands without executing them; uses fake job IDs and never writes the file |
-| `--force` | Submit even if the file already has `job_ids` (refused by default to avoid duplicate jobs) |
+| `--dry-run` | Print the sbatch commands without executing them; uses fake job IDs and writes no file |
+| `--force` | Submit everything again although there is a run already (refused by default to avoid duplicate jobs) |
 
-If a later `sbatch` call fails, the IDs of the jobs already submitted are still saved to the file before the error is reported.
+Each job ID is saved as soon as it is known. If a later `sbatch` call fails, `resume` submits the rest.
+
+### `sworkflow resume`
+
+Submit what failed or is missing in the last run. Completed and active jobs are kept.
+
+```bash
+sworkflow -f workflow.yaml resume [--dry-run] [--rerun NAME]
+```
+
+| Option | Description |
+|--------|-------------|
+| `--dry-run` | Show the decision for each job and the commands, without running them (job states are still asked for) |
+| `--rerun NAME` | Submit this job again even if it completed; can be repeated |
+
+For example, after `train` failed:
+
+```text
+keep    preprocess  COMPLETED
+submit  train  FAILED
+replace postprocess  PENDING
+```
+
+- A job that waits for a resubmitted job is submitted again too, even if it completed, because its result came from the old run.
+- If the old job is still waiting in the queue, it is cancelled first (`replace`). If it is already running, `resume` refuses and does nothing.
+- A job that can't start any more is skipped, e.g. `afternotok:A` when `A` completed.
+- A job array is submitted again as a whole, once all its tasks are over and at least one failed.
+- A completed job is kept even if you changed its command in the workflow file; use `--rerun`.
+- If Slurm has no record of a job, `resume` refuses rather than guess. This happens in the first moments after submitting, or when the accounting record has expired. If you are sure the job is not running, name it with `--rerun`.
 
 ### `sworkflow status`
 
-Query Slurm for the current state of all submitted jobs. A job that `sacct` does not know (for example because its accounting record has expired) is shown as `UNKNOWN`.
+Query Slurm for the current state of the jobs of the last run. Job arrays are counted by state, e.g. `3 COMPLETED, 1 FAILED`. A job that `sacct` does not know (for example because its accounting record has expired) is shown as `UNKNOWN`.
 
 ```bash
 sworkflow -f workflow.yaml status [--vis]
@@ -393,9 +426,9 @@ chmod +x examples/minimal/*.sh
 
 - Dependencies are resolved using `graphlib.TopologicalSorter`, preventing cycles
 - A dependency on a job that is not defined under `jobs` (usually a typo) is rejected before any job is submitted
-- `submit` refuses a file that already has `job_ids` unless `--force` is given
+- `submit` refuses a workflow that was submitted before unless `--force` is given
 - Jobs will only run if their dependency conditions (`afterok`, `afterany`, `afternotok`) are satisfied
-- Use `sworkflow status` to monitor running workflows
+- Use `sworkflow status` to monitor running workflows, and `sworkflow resume` after a failure
 
 ## 🛠️ Troubleshooting
 
@@ -404,13 +437,13 @@ chmod +x examples/minimal/*.sh
 - Jobs stuck in PENDING – check partition/account/QA constraints and your
   `sbatch` resource flags (`--time`, `--mem`, `--account`, etc.)
 - `Error: jobs not defined in 'jobs': ...` – a name in `dependency` has no entry under `jobs`; check for a typo
-- `Error: workflow already has job_ids` – the file was submitted before; use `--force` to submit it again (the earlier jobs keep running)
+- `Error: workflow was submitted before` – use `resume` for what failed or is missing, or `submit --force` to submit everything again (the earlier jobs keep running)
 - `Error: sacct not found on PATH` or `sacct failed` – confirm `sacct` is enabled at your site and you have permission to query accounting data
 
 ## 🧭 Scope & limitations
 
-- Designed for Slurm; requires `sbatch`/`squeue`/`sacct`
-- No built-in retries/backoff beyond what you script in your job commands
+- Designed for Slurm; requires `sbatch`/`sacct`/`scancel`
+- No automatic retries (you decide when to `resume`) beyond what you script in your job commands
 - Not a full workflow engine (no caching, scheduling, or cross-cluster orchestration)
 - `status` relies on Slurm accounting and may be subject to site-specific retention/latency
 

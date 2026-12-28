@@ -1,0 +1,112 @@
+"""Records of what was submitted: one file per run, next to the workflow file.
+
+``workflow.yaml`` gets the folder ``workflow.runs`` with ``run-001.yaml``,
+``run-002.yaml`` and so on. The workflow file itself is never changed.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+from datetime import datetime
+
+import yaml
+
+_NAME = re.compile(r"run-(\d+)\.yaml")
+
+
+def folder(filename) -> str:
+    """Return the folder with the runs of a workflow file."""
+    return os.path.splitext(os.fspath(filename))[0] + ".runs"
+
+
+def _paths(filename):
+    """List the run files, oldest first."""
+    where = folder(filename)
+    try:
+        names = [n for n in os.listdir(where) if _NAME.fullmatch(n)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    names.sort(key=lambda n: int(_NAME.fullmatch(n)[1]))
+    return [os.path.join(where, n) for n in names]
+
+
+class Run:
+    """One submission of a workflow.
+
+    Attributes:
+        path: The file of this run.
+        jobs: Maps job names to ``{"id": ..., "command": ...}``.
+    """
+
+    def __init__(self, path, jobs=None, submitted=None, resumes=None):
+        self.path = path
+        self.jobs = jobs or {}
+        self.submitted = submitted
+        self.resumes = resumes
+
+    @property
+    def job_ids(self) -> dict:
+        return {name: job["id"] for name, job in self.jobs.items()}
+
+    @classmethod
+    def latest(cls, filename):
+        """Return the last run of a workflow in which a job was submitted, or None."""
+        for path in reversed(_paths(filename)):
+            run = cls.load(path)
+            if run.jobs:
+                return run
+        return None
+
+    @classmethod
+    def load(cls, path):
+        with open(path) as fid:
+            content = yaml.safe_load(fid) or {}
+        try:
+            jobs = {
+                name: {**job, "id": str(job["id"])}
+                for name, job in (content.get("jobs") or {}).items()
+            }
+        except (AttributeError, KeyError, TypeError):
+            raise ValueError(f"{path} is not a run file of sworkflow") from None
+        return cls(path, jobs, content.get("submitted"), content.get("resumes"))
+
+    @classmethod
+    def create(cls, filename, resumes=None):
+        """Reserve the file of a new run.
+
+        Called before the first job is submitted, so that a folder without
+        write access is noticed while nothing has happened yet.
+        """
+        os.makedirs(folder(filename), exist_ok=True)
+        paths = _paths(filename)
+        number = int(_NAME.search(paths[-1])[1]) + 1 if paths else 1
+        path = os.path.join(folder(filename), f"run-{number:03d}.yaml")
+        with open(path, "x"):  # fails if someone else took the number just now
+            pass
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        return cls(path, submitted=now, resumes=resumes)
+
+    def add(self, name, job_id, command):
+        """Add a job and save at once, so that a crash loses nothing."""
+        self.jobs[name] = {"id": job_id, "command": shlex.join(command)}
+        self.save()
+
+    def save(self):
+        content = {"submitted": self.submitted}
+        if self.resumes:
+            content["resumes"] = self.resumes
+        content["jobs"] = self.jobs
+        temporary = self.path + ".tmp"
+        with open(temporary, "w") as fid:
+            yaml.safe_dump(content, fid, sort_keys=False, width=1000)
+        os.replace(temporary, self.path)
+
+    def discard(self):
+        """Remove the file of a run in which nothing was submitted."""
+        os.remove(self.path)
+        try:
+            os.rmdir(os.path.dirname(self.path))
+        except OSError:
+            pass  # there are other runs

@@ -47,7 +47,7 @@ This needs the Graphviz `dot` executable; from Python use `Suite.visualize(as_as
 
 ## `sworkflow submit`
 
-Submit all jobs to Slurm in dependency order. Job IDs are written back to the YAML file on completion so `status` can find them; comments and layout of the file are kept.
+Submit all jobs to Slurm in dependency order. The job IDs go into a new file in the folder `<workflow-name>.runs`, e.g. `workflow.runs/run-001.yaml`, together with the commands and the time. The workflow file itself is not changed.
 
 ```bash
 sworkflow -f workflow.yaml submit [--dry-run] [--force]
@@ -55,10 +55,10 @@ sworkflow -f workflow.yaml submit [--dry-run] [--force]
 
 | Option | Description |
 |--------|-------------|
-| `--dry-run` | Print the sbatch commands without executing them; uses fake job IDs and never writes the file |
-| `--force` | Submit even if the file already has `job_ids` (refused by default to avoid duplicate jobs) |
+| `--dry-run` | Print the sbatch commands without executing them; uses fake job IDs and writes no file |
+| `--force` | Submit everything again although there is a run already (refused by default to avoid duplicate jobs) |
 
-If a later `sbatch` call fails, the IDs of the jobs already submitted are still saved to the file before the error is reported.
+Each job ID is saved as soon as it is known. If a later `sbatch` call fails, `resume` submits the rest.
 
 **Recommended workflow:**
 
@@ -70,9 +70,39 @@ sworkflow -f workflow.yaml submit         # 3. submit for real
 
 ---
 
+## `sworkflow resume`
+
+Submit what failed or is missing in the last run. Completed and active jobs are kept.
+
+```bash
+sworkflow -f workflow.yaml resume [--dry-run] [--rerun NAME]
+```
+
+| Option | Description |
+|--------|-------------|
+| `--dry-run` | Show the decision for each job and the commands, without running them (job states are still asked for) |
+| `--rerun NAME` | Submit this job again even if it completed; can be repeated |
+
+For example, after `train` failed:
+
+```text
+keep    preprocess  COMPLETED
+submit  train  FAILED
+replace postprocess  PENDING
+```
+
+- A job that waits for a resubmitted job is submitted again too, even if it completed, because its result came from the old run.
+- If the old job is still waiting in the queue, it is cancelled first (`replace`). If it is already running, `resume` refuses and does nothing.
+- A job that can't start any more is skipped, e.g. `afternotok:A` when `A` completed.
+- A job array is submitted again as a whole, once all its tasks are over and at least one failed.
+- A completed job is kept even if you changed its command in the workflow file; use `--rerun`.
+- If Slurm has no record of a job, `resume` refuses rather than guess. This happens in the first moments after submitting, or when the accounting record has expired. If you are sure the job is not running, name it with `--rerun`.
+
+---
+
 ## `sworkflow status`
 
-Query Slurm for the current state of all submitted jobs. A job that `sacct` does not know (for example because its accounting record has expired) is shown as `UNKNOWN`.
+Query Slurm for the current state of the jobs of the last run. Job arrays are counted by state, e.g. `3 COMPLETED, 1 FAILED`. A job that `sacct` does not know (for example because its accounting record has expired) is shown as `UNKNOWN`.
 
 ```bash
 sworkflow -f workflow.yaml status [--vis]
@@ -100,7 +130,7 @@ All standard Slurm dependency conditions are supported:
 
 Multiple predecessors are colon-separated: `afterok:B:C` means run after **both** B and C succeed.
 
-Every name used under `dependency` must also be defined under `jobs`; an unknown name is an error. Avoid names that end in `_<number>` (read as a job-array task) and names made only of digits.
+Every name used under `dependency` must also be defined under `jobs`; an unknown name is an error. A name such as `A_10` means the job `A_10` if there is one, and otherwise task 10 of the job array `A`. Names made only of digits are not allowed.
 
 ### Existing Slurm jobs
 
@@ -136,6 +166,8 @@ dependency:
   D: afterok:A?afterok:B      # D runs if A OR B succeeds
 ```
 
+Slurm accepts only one of the two separators in a dependency. With `?`, one job is enough even within `afterok:A:B`.
+
 ---
 
 ## Troubleshooting
@@ -146,6 +178,6 @@ dependency:
 | `vis --pdf` fails with "needs the Graphviz `dot` executable" | Install Graphviz and ensure `dot` is on PATH (e.g. `module load graphviz`) |
 | Jobs stuck in PENDING | Check partition/account constraints; verify `--time`, `--mem`, `--account` flags |
 | `Error: jobs not defined in 'jobs': ...` | A name in `dependency` has no entry under `jobs`; check for a typo |
-| `Error: workflow already has job_ids` | The file was submitted before; use `submit --force` to submit it again (earlier jobs keep running) |
+| `Error: workflow was submitted before` | Use `resume` for what failed or is missing, or `submit --force` to submit everything again (earlier jobs keep running) |
 | `Error: sacct not found on PATH` or `sacct failed` | Confirm `sacct` is enabled and you have permission to query accounting data |
 | Branch stuck with `DependencyNeverSatisfied` | Cancel the unneeded branch: `scancel <job_id>` |

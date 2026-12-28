@@ -5,8 +5,8 @@
 # D runs only if B fails       (afternotok).
 #
 # Because C and D are mutually exclusive, whichever branch is not triggered
-# will remain in the Slurm queue with status DependencyNeverSatisfied.
-# You must cancel it manually: scancel <job_id>
+# is cancelled by Slurm or stays in the queue as DependencyNeverSatisfied,
+# depending on the site. In the second case: scancel <job_id>
 #
 # Demonstrates:
 #   - afterok / afternotok as mutually exclusive conditions

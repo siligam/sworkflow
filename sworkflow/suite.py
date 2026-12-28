@@ -1,39 +1,36 @@
 # -*- coding: utf-8 -*-
 # suite.py
 import os
-import shlex
-import shutil
-import subprocess as sp
-import graphviz
-import yaml
-from . import utils
 
-default_task = 'sbatch --wrap="sleep 2"'
+import graphviz
+
+from . import utils
+from .model import Workflow
+from .resume import plan_resume
+from .runs import Run
+from .slurm import DryRun, Slurm
 
 
 class Suite:
-    """Orchestrates a Slurm job workflow defined as a dependency graph.
+    """A Slurm job workflow that can be submitted, resumed, queried and drawn.
 
     Holds the dependency relationships between jobs, their commands, and the
-    Slurm job IDs captured after submission. Jobs are submitted in topological
-    order so each job's dependencies are already running or complete when it
-    starts.
+    Slurm job IDs of the last run. Jobs are submitted in topological order, so
+    the ID of a job is known before another one refers to it.
 
     Attributes:
         dependency: Maps each job name to a Slurm dependency string, e.g.
             ``{"train": "afterok:preprocess"}``. Jobs not listed here are
             treated as roots with no dependencies.
         jobs: Maps each job name to the shell command or script path used to
-            submit it. ``sbatch`` and ``--parsable`` are injected automatically
-            if absent.
-        job_ids: Maps each job name to its Slurm job ID string, populated
-            after calling :meth:`submit`.
-        job_template: Stores the fully-formed sbatch command strings built by
-            :meth:`prepare_jobs`, with dependency flags and job-ID placeholders.
-        status: Maps each job name to its Slurm state string (e.g. ``"RUNNING"``),
-            populated by :meth:`update_status`.
-        filename: Path to the YAML file this suite was loaded from or will be
-            saved to.
+            submit it. ``sbatch`` and ``--parsable`` are added if absent.
+        job_ids: Maps each job name to its Slurm job ID string in the last
+            run; empty if the workflow was not submitted yet.
+        status: Maps each job name to its Slurm state (e.g. ``"RUNNING"``, or
+            ``"3 COMPLETED, 1 FAILED"`` for a job array), populated by
+            :meth:`update_status`.
+        filename: Path to the workflow file. The runs are recorded next to it,
+            see :mod:`sworkflow.runs`.
 
     Example::
 
@@ -45,8 +42,9 @@ class Suite:
 
         jobs = {
             'A': 'sleep.sh',
-            'B': 'sbatch --mem 40G sleep.sh',
-            'C': 'sbatch --parsable sleep.sh',
+            'B': 'sleep.sh',
+            'C': 'sleep.sh',
+            'D': 'sleep.sh',
         }
 
         s = Suite(dependency, jobs)
@@ -63,25 +61,22 @@ class Suite:
                 ``"afterok:preprocess"`` or ``"afterok:B:C"`` for multiple
                 predecessors.
             jobs: Maps job names to the command or script used to submit them.
-                If ``sbatch`` is absent from a command it is prepended
-                automatically. Defaults to an empty dict.
-            job_ids: Pre-populated mapping of job name to Slurm job ID, e.g.
-                when loading a previously submitted workflow from YAML.
-                Defaults to an empty dict.
+                If it is empty, every job gets ``sbatch --wrap="sleep 2"`` (a
+                quick demo).
+            job_ids: Job IDs of a workflow that was submitted before.
         """
         self.dependency = dependency
         self.jobs = jobs or {}
         self.job_ids = job_ids or {}
-        self.job_template = {}
         self.status = {}
         self.filename = None
 
     @classmethod
     def load_yaml(cls, filename):
-        """Load a workflow from a YAML file.
+        """Load a workflow from a YAML file, with the job IDs of its last run.
 
-        All of ``dependency``, ``jobs`` and ``job_ids`` are optional and
-        default to empty dicts if absent.
+        A ``job_ids`` section in the file, as written by sworkflow 0.1, is
+        used as long as there is no newer run.
 
         Args:
             filename: Path to the YAML workflow file.
@@ -94,9 +89,9 @@ class Suite:
             ValueError: If the content doesn't have the expected form, e.g. a
                 job without a command.
         """
-        d = utils.load_yaml(filename)
-        dependency, jobs, job_ids = utils.check_workflow(d)
-        c = cls(dependency, jobs, job_ids)
+        dependency, jobs, job_ids = utils.check_workflow(utils.load_yaml(filename))
+        run = Run.latest(filename)
+        c = cls(dependency, jobs, run.job_ids if run else job_ids)
         c.filename = filename
         return c
 
@@ -105,149 +100,151 @@ class Suite:
 
         Args:
             filename: Destination path for the YAML file.
-            include_job_ids: When ``True`` (default), the ``job_ids`` section
-                is written so that a submitted workflow can be reloaded later
-                to check status.
+            include_job_ids: When ``True`` (default), the job IDs are written
+                too, so that this one file is enough to check the status.
         """
         d = {"dependency": self.dependency, "jobs": self.jobs}
         if include_job_ids:
             d["job_ids"] = self.job_ids
         utils.save_yaml(d, filename)
 
-    def _save_job_ids(self):
-        """Write the job IDs to :attr:`filename`, leaving the rest as it is.
-
-        Comments and layout of the workflow file survive. If the file doesn't
-        exist or doesn't describe this suite, it is written from scratch.
-        """
-        try:
-            with open(self.filename) as fid:
-                text = utils.replace_job_ids(fid.read(), self.job_ids)
-            content = utils.check_workflow(yaml.safe_load(text))
-        except (FileNotFoundError, ValueError, yaml.YAMLError):
-            content = None
-        if content == (self.dependency, self.jobs, self.job_ids):
-            with open(self.filename, "w") as fid:
-                fid.write(text)
-        else:
-            self.save_yaml(self.filename)
-
-    def prepare_jobs(self):
-        """Build the sbatch command strings for all jobs.
-
-        For each job, this method ensures:
-
-        - ``sbatch`` is the first token.
-        - ``--parsable`` appears immediately after ``sbatch`` so the job ID
-          is the sole output of the command.
-        - ``--dependency=<condition>:{id}:{id}...`` is injected for jobs that
-          have predecessors, using ``{job_name}`` placeholders that are
-          resolved to real Slurm IDs at submission time.
-
-        Results are stored in :attr:`job_template`. Jobs not present in
-        :attr:`jobs` receive the default command ``sbatch --wrap="sleep 2"``
-        only when :attr:`jobs` is empty (a quick demo); otherwise a job named
-        in the dependencies but missing from :attr:`jobs` is an error.
-
-        ``sbatch`` may appear anywhere in the command (e.g. after ``env X=1``);
-        the extra flags are inserted right after it.
+    def workflow(self) -> Workflow:
+        """Return the parsed and checked workflow.
 
         Raises:
-            ValueError: If :attr:`jobs` is non-empty and a job named in
-                :attr:`dependency` has no entry in it (usually a typo), or if a
-                job both sets its own ``--dependency`` and has a dependency
-                entry.
+            ValueError: If a dependency can't be understood or names a job that
+                isn't defined, or if a job both sets its own ``--dependency``
+                and has a dependency entry.
+            graphlib.CycleError: If jobs wait for each other in a circle.
         """
-        dependency = self.dependency
-        ordering = utils.task_ordering(dependency, self.jobs)
-        dependency_placeholder = utils.as_placeholder(dependency)
-        jobs = self.jobs
-        missing = [n for n in ordering if jobs and n not in jobs]
-        if missing:
-            raise ValueError(f"jobs not defined in 'jobs': {', '.join(missing)}")
-        result = {}
-        for task_name in ordering:
-            job = jobs.get(task_name, default_task)
-            parts = shlex.split(job)
-            at = next(
-                (i for i, p in enumerate(parts) if os.path.basename(p) == "sbatch"),
-                None,
-            )
-            if at is None:
-                parts.insert(0, "sbatch")
-                at = 0
-            extra = [] if "--parsable" in parts else ["--parsable"]
-            if task_name in dependency_placeholder:
-                if utils.has_dependency_flag(parts):
-                    raise ValueError(
-                        f"job '{task_name}' has its own --dependency flag and an "
-                        "entry under 'dependency'; use only one"
-                    )
-                extra.append("--dependency=" + dependency_placeholder[task_name])
-            parts[at + 1 : at + 1] = extra
-            result[task_name] = shlex.join(parts)
-        self.job_template.update(result)
+        return Workflow(self.dependency, self.jobs)
 
     def submit(self, dry_run=False, force=False):
         """Submit all jobs to Slurm in dependency order.
 
-        Calls :meth:`prepare_jobs`, then iterates jobs in topological order,
-        substituting captured job IDs into dependency placeholders before each
-        ``sbatch`` call. The resulting job IDs are written back to
-        :attr:`job_ids` and the workflow is saved to :attr:`filename` (defaulting
-        to ``"submit.yaml"``). If a later ``sbatch`` call fails, the IDs of the
-        jobs already submitted are still saved before the error propagates. A
-        dry run never writes the file or changes :attr:`job_ids`.
+        Each run is recorded in its own file next to :attr:`filename`; the
+        workflow file is not changed. A suite made in Python without a file is
+        first saved as ``submit.yaml``. If a later ``sbatch`` call fails, the
+        jobs submitted so far are in the record and :meth:`resume` submits the
+        rest.
 
         Args:
             dry_run: When ``True``, commands are printed to stdout instead of
-                executed and fake random job IDs are used. Useful for
-                validating the generated sbatch commands before real submission.
-            force: Resubmit even though :attr:`job_ids` is already populated
-                (the workflow was submitted before). The old IDs are discarded;
-                the earlier jobs keep running in Slurm.
+                executed and fake random job IDs are used. Writes no file and
+                doesn't change :attr:`job_ids`.
+            force: Submit even though :attr:`job_ids` is already populated
+                (the workflow was submitted before). The earlier jobs keep
+                running in Slurm.
 
         Returns:
             Dict mapping each job name to its Slurm job ID string (a fake ID
             in dry-run mode).
 
         Raises:
-            ValueError: If :attr:`job_ids` is populated and ``force`` is false.
+            ValueError: If :attr:`job_ids` is populated and ``force`` is false,
+                or if the workflow has a mistake.
         """
         if self.job_ids and not (dry_run or force):
             raise ValueError(
-                "workflow already has job_ids (submitted before?); "
-                "use --force (force=True in Python) to submit it again"
+                "workflow was submitted before; use `sworkflow resume` for what "
+                "failed or is missing, or --force (force=True in Python) to submit "
+                "everything again"
             )
-        func = (sp.check_output, utils.check_output)[dry_run]
-        ordering = utils.task_ordering(self.dependency, self.jobs)
-        self.prepare_jobs()
-        if dry_run:
-            job_ids = dict(self.job_ids)
-        else:
-            self.filename = self.filename or "submit.yaml"
-            job_ids = self.job_ids
-            job_ids.clear()
+        workflow = self.workflow()
+        to_submit = {job.name: job.dependency for job in workflow}
+        return self._execute(workflow, to_submit, dry_run=dry_run)
+
+    def plan_resume(self, rerun=()):
+        """Work out what :meth:`resume` would do, without doing it.
+
+        Args:
+            rerun: Names of jobs to submit again even if they completed.
+
+        Returns:
+            A :class:`~sworkflow.resume.ResumePlan`.
+        """
+        if not self.job_ids:
+            raise ValueError("nothing to resume, the workflow was not submitted yet")
+        slurm = Slurm()
+        if not slurm.has_accounting():
+            raise ValueError("sacct not found on PATH, can't ask Slurm for the job states")
+        workflow = self.workflow()
+        ids = [self.job_ids[name] for name in workflow.jobs if name in self.job_ids]
+        for job in workflow:
+            references = job.dependency.references if job.dependency else []
+            ids += [r.name for r in references if r.external]
+        return plan_resume(workflow, self.job_ids, slurm.states(ids), rerun)
+
+    def resume(self, dry_run=False, rerun=(), plan=None):
+        """Submit what failed or is missing in the last run.
+
+        Completed and active jobs stay as they are. A job that waits for a
+        resubmitted job is submitted again too, even if it completed; if it is
+        still waiting in the queue, the old one is cancelled first. A job array
+        is submitted again as a whole.
+
+        Args:
+            dry_run: Print the commands instead of running them. The job states
+                are still asked for.
+            rerun: Names of jobs to submit again even if they completed.
+            plan: The result of :meth:`plan_resume`, if you already have it.
+
+        Returns:
+            Dict mapping job names to job IDs, for the jobs that were kept and
+            the ones that were submitted.
+
+        Raises:
+            ValueError: If there is no earlier run, if Slurm doesn't know the
+                state of a job, or if a job that has to be replaced is running.
+        """
+        plan = plan or self.plan_resume(rerun)
+        if not plan.submit:
+            return self.job_ids
+        return self._execute(
+            self.workflow(),
+            plan.submit,
+            kept={n: i for n, i in self.job_ids.items() if n not in plan.submit},
+            cancel=list(plan.cancel.values()),
+            dry_run=dry_run,
+        )
+
+    def _execute(self, workflow, to_submit, kept=None, cancel=(), dry_run=False):
+        """Cancel and submit jobs, recording each one as soon as it has an ID."""
+        slurm = DryRun() if dry_run else Slurm()
+        job_ids = {n: i for n, i in (kept or {}).items() if n in workflow.jobs}
+        run = None
+        if not dry_run:
+            # without a file of its own, the suite is written to submit.yaml
+            own_file = self.filename is None or not os.path.exists(self.filename)
+            filename = self.filename or "submit.yaml"
+            before = Run.latest(filename) if kept is not None else None
+            if before and before.job_ids != self.job_ids:
+                before = None  # the record of some other workflow
+            run = Run.create(filename, before and os.path.basename(before.path))
+            for name, job_id in job_ids.items():
+                old = before.jobs.get(name) if before else None
+                run.jobs[name] = old or {"id": job_id}
         submitted = 0
         try:
-            for task_name in ordering:
-                fill = utils.Default(job_ids)
-                # only the dependency flag holds placeholders; braces elsewhere
-                # in the user's command must be left alone
-                cmd = [
-                    p.format_map(fill) if p.startswith("--dependency=") else p
-                    for p in shlex.split(self.job_template[task_name])
-                ]
-                if dry_run:
-                    job_id = func(cmd, task_name=task_name)
-                else:
-                    job_id = func(cmd)
-                # on a multi-cluster setup sbatch prints "jobid;cluster"
-                job_ids[task_name] = job_id.decode("utf-8").strip().split(";")[0]
+            if cancel:
+                slurm.cancel_pending(cancel)
+            for name, dependency in to_submit.items():
+                waits_for = dependency.render(job_ids) if dependency else ""
+                command = workflow.jobs[name].sbatch(waits_for)
+                job_ids[name] = slurm.submit(name, command)
                 submitted += 1
+                if run:
+                    run.add(name, job_ids[name], command)
         finally:
-            if submitted and not dry_run:
-                self._save_job_ids()
+            job_ids = {n: job_ids[n] for n in workflow.jobs if n in job_ids}
+            if run and submitted:
+                self.job_ids = job_ids
+                self.status = {}
+                self.filename = filename
+                if own_file:
+                    self.save_yaml(filename, include_job_ids=False)
+            elif run:
+                run.discard()
         return job_ids
 
     def _label(self, name):
@@ -258,9 +255,8 @@ class Suite:
         """Build a Graphviz directed graph of the workflow.
 
         Each node is labeled with the job name, its Slurm job ID (if
-        submitted), and its current status (if available). Edges point from
-        each prerequisite to its dependent job. Calls :meth:`update_status`
-        internally so status information is current.
+        submitted), and its status as of the last :meth:`update_status`. Edges
+        point from each prerequisite to its dependent job.
 
         Args:
             rankdir: Graphviz layout direction. One of ``"LR"`` (left-right,
@@ -269,25 +265,22 @@ class Suite:
         Returns:
             A :class:`graphviz.Digraph` instance.
         """
-        try:
-            self.update_status()
-        except sp.CalledProcessError:
-            pass  # sacct has printed its error; the graph is still useful
-        d = utils.as_dict(self.dependency)
-        ordering = utils.task_ordering(self.dependency, self.jobs)
         g = graphviz.Digraph()
         g.graph_attr["rankdir"] = rankdir
-        for name in ordering:
-            g.node(name, self._label(name))
-        for name, values in d.items():
-            for item in values:
-                g.edge(item, name)
+        workflow = self.workflow()
+        for job in workflow:
+            g.node(job.name, self._label(job.name))
+        for job in workflow:
+            for predecessor in job.predecessors:
+                g.edge(predecessor, job.name)
         return g
 
     def visualize(self, rankdir="LR", as_ascii=True, view_pdf=True):
         """Render the workflow dependency graph.
 
-        Behaviour depends on the execution environment:
+        Doesn't ask Slurm for anything; call :meth:`update_status` first to see
+        the job states in the graph. Behaviour depends on the execution
+        environment:
 
         - **Jupyter notebook**: returns the :class:`graphviz.Digraph` object
           directly so Jupyter renders it inline.
@@ -315,9 +308,7 @@ class Suite:
         if utils.in_jupyter():
             return g
         if as_ascii:
-            order = utils.task_ordering(self.dependency, self.jobs)
-            labels = {n: self._label(n) for n in order}
-            print(utils.ascii_graph(self.dependency, self.jobs, labels))
+            print(utils.ascii_graph(self.workflow(), self._label))
             return g
         stem = os.path.splitext(os.path.basename(self.filename or "sworkflow"))[0]
         name = f"{stem}-graph"
@@ -333,28 +324,22 @@ class Suite:
         """Query Slurm for the current state of all submitted jobs.
 
         Uses ``sacct`` to fetch job states for every ID in :attr:`job_ids`.
-        Slurm array jobs (whose IDs contain ``_``) are collapsed into a
-        compact summary string (e.g. ``"2C-1R"`` for 2 completed, 1 running).
-        Results are stored in :attr:`status`.
+        The tasks of a job array are counted by state, e.g.
+        ``"3 COMPLETED, 1 FAILED"``. Results are stored in :attr:`status`.
 
         Returns:
-            A list of ``(job_name, job_id, state)`` tuples for each job.
-            Returns an empty list if :attr:`job_ids` is empty or if ``sacct``
-            is not available on the current system.
+            A list of ``(job_name, job_id, state)`` tuples for each job, with
+            ``None`` for a state Slurm doesn't know. Returns an empty list if
+            :attr:`job_ids` is empty or if ``sacct`` is not available on the
+            current system.
         """
-        sacct_cmd = 'sacct -n -P --format="jobid,state" -j {}'
+        slurm = Slurm()
+        if not self.job_ids or not slurm.has_accounting():
+            return []
+        states = slurm.states(self.job_ids.values())
         result = []
-        if not self.job_ids:
-            return result
-        if shutil.which("sacct") is None:
-            return result
-        jobids = ",".join(str(i) for i in self.job_ids.values())
-        cmd = sacct_cmd.format(jobids)
-        out = sp.check_output(shlex.split(cmd)).decode("utf-8")
-        status = dict([line.strip().split("|") for line in out.splitlines()])
-        array = utils.parse_array_status(status)
         for name, job_id in self.job_ids.items():
-            st = array.get(job_id, status.get(job_id))
-            self.status[name] = st
-            result.append((name, job_id, st))
+            state = str(states[job_id]) if job_id in states else None
+            self.status[name] = state
+            result.append((name, job_id, state))
         return result

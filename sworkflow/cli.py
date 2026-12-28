@@ -6,7 +6,7 @@ import click
 import graphviz
 import yaml
 
-from . import Suite, utils
+from . import Suite
 
 """
 
@@ -16,6 +16,7 @@ export SFILE=name.yaml
 sworkflow vis --rankdir 'TB'
 sworkflow submit --dry-run
 sworkflow submit
+sworkflow resume
 SFILE=other.yaml sworkflow vis
 
 """
@@ -36,7 +37,7 @@ class Config:
             click.echo(f"suite definition: {self.filename}\n")
         try:
             suite = Suite.load_yaml(self.filename)
-            utils.task_ordering(suite.dependency, suite.jobs)
+            suite.workflow()
         except CycleError as e:  # a ValueError too, so it has to come first
             raise click.ClickException("dependency cycle: " + " -> ".join(e.args[1]))
         except (OSError, ValueError, yaml.YAMLError) as e:
@@ -142,33 +143,78 @@ def visualize(ctx, rankdir, pdf):
     click.echo(f"wrote {path}")
 
 
+def _run(action, **options):
+    """Submit or resume, turning failures into CLI errors."""
+    try:
+        return action(**options)
+    except ValueError as e:
+        raise click.ClickException(str(e))
+    except subprocess.CalledProcessError as e:
+        raise click.ClickException(
+            f"Slurm command failed: {e}\nIf some jobs were submitted before that, "
+            "`sworkflow resume` submits the rest."
+        )
+    except FileNotFoundError as e:
+        raise click.ClickException(
+            f"command not found: {e.filename} (is Slurm loaded, e.g. `module load slurm`?)"
+        )
+    except OSError as e:
+        raise click.ClickException(str(e))
+
+
 @cli.command()
 @filename_option
 @click.option(
     "--dry-run", is_flag=True, help="simulates job submission with Fake job-ids"
 )
 @click.option(
-    "--force", is_flag=True, help="submit again even if the file already has job-ids"
+    "--force", is_flag=True, help="submit everything again even if there is a run already"
 )
 @pass_config
 def submit(ctx, dry_run, force):
-    """Submits jobs to slurm and updates the yaml file with job-ids
+    """Submits all jobs to slurm and records the job-ids of this run
 
-    `--dry-run` prints the sbatch commands with fake job-ids and does not touch
-    the yaml file. A file that already has job-ids is refused unless `--force`.
+    The record goes into the folder <workflow-name>.runs next to the yaml file,
+    which itself is not changed. `--dry-run` prints the sbatch commands with
+    fake job-ids and writes nothing. A workflow that was submitted before is
+    refused unless `--force`; see also `resume`.
     """
     suite = ctx.load()
-    try:
-        job_ids = suite.submit(dry_run=dry_run, force=force)
-    except ValueError as e:
-        raise click.ClickException(str(e))
-    except subprocess.CalledProcessError as e:
-        raise click.ClickException(f"sbatch failed: {e}")
-    except FileNotFoundError as e:
-        raise click.ClickException(
-            f"command not found: {e.filename} (is Slurm loaded, e.g. `module load slurm`?)"
-        )
-    click.echo(job_ids)
+    click.echo(_run(suite.submit, dry_run=dry_run, force=force))
+
+
+@cli.command()
+@filename_option
+@click.option(
+    "--dry-run", is_flag=True, help="shows what would be done, without doing it"
+)
+@click.option(
+    "--rerun",
+    metavar="NAME",
+    multiple=True,
+    help="submit this job again even if it completed; can be repeated",
+)
+@pass_config
+def resume(ctx, dry_run, rerun):
+    """Submits what failed or is missing in the last run
+
+    Completed and active jobs are kept. Jobs that wait for a resubmitted job are
+    submitted again too; if the old one is still waiting, it is cancelled.
+    """
+    suite = ctx.load()
+    plan = _run(suite.plan_resume, rerun=rerun)
+    for name in suite.workflow().jobs:
+        if name in plan.submit:
+            action = "replace" if name in plan.cancel else "submit"
+        else:
+            action = "keep" if name in plan.keep else "skip"
+        state = plan.states.get(name, "not submitted")
+        note = "  (can't start any more)" if action == "skip" else ""
+        click.echo(f"{action:<8}{name}  {state}{note}")
+    if not plan.submit:
+        click.echo("nothing to submit")
+        return
+    click.echo(_run(suite.resume, dry_run=dry_run, plan=plan))
 
 
 @cli.command()
@@ -191,7 +237,7 @@ def status(ctx, vis):
             "sacct not found on PATH, can't ask Slurm for the job states"
         )
     if not res:
-        click.echo(f"not submitted yet: {ctx.filename} has no job_ids")
+        click.echo(f"not submitted yet: no run of {ctx.filename} found")
     for line in res:
         click.echo("  ".join(x or "UNKNOWN" for x in line))
     if vis:

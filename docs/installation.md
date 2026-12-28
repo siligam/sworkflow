@@ -2,8 +2,8 @@
 
 ## Prerequisites
 
-- Python **3.9+** (uses `graphlib.TopologicalSorter` from the standard library)
-- A working Slurm environment (`sbatch`, `squeue`, `sacct` available on PATH)
+- Python **3.10+**
+- A working Slurm environment (`sbatch`, `sacct`, `scancel` available on PATH)
 - Optional: [Graphviz](https://graphviz.org) for PDF graph rendering
 
 !!! warning "Package name"
@@ -47,7 +47,7 @@ cd sworkflow
 sworkflow --help
 ```
 
-You should see the top-level help text listing the `vis`, `submit`, and `status` subcommands.
+You should see the top-level help text listing the `vis`, `submit`, `resume`, and `status` subcommands.
 
 ## Optional: Graphviz
 

@@ -62,14 +62,25 @@ postprocess=$(sbatch --parsable --dependency=afterok:627 postprocess.sh)
 sworkflow -f workflow.yaml submit
 ```
 
-Job IDs are printed and written back to `workflow.yaml` so `status` can find them later.
-Running `submit` again on that file is refused, to avoid duplicate jobs; add `--force` to submit it anyway.
+Job IDs are printed and recorded in `workflow.runs/run-001.yaml`, so `status` and `resume` can find them later. Your `workflow.yaml` is not changed.
+Running `submit` again is refused, to avoid duplicate jobs; add `--force` to submit everything anyway.
 
 ## 5. Check status
 
 ```bash
 sworkflow -f workflow.yaml status
 ```
+
+## 6. Resume after a failure
+
+Fix the problem, then submit only what failed and what depends on it:
+
+```bash
+sworkflow -f workflow.yaml resume --dry-run   # look first
+sworkflow -f workflow.yaml resume
+```
+
+The rules are in the [CLI reference](cli.md#sworkflow-resume).
 
 ## Using the `SFILE` environment variable
 
@@ -124,16 +135,17 @@ jobs = {
 suite = sworkflow.Suite(dependency, jobs)
 
 suite.visualize(as_ascii=True)      # print ASCII graph
-suite.submit()                       # submit; saves job IDs to submit.yaml
+suite.submit()                       # submit; saves submit.yaml and submit.runs/run-001.yaml
 suite.update_status()                # query sacct for current state
+suite.resume()                       # submit only what failed or is missing
 ```
 
 `submit(dry_run=True)` prints the commands and returns fake IDs without storing them on the suite or writing a file.
-`submit()` on a suite that already has `job_ids` raises `ValueError`; pass `force=True` to submit again.
+`submit()` on a suite that was submitted before raises `ValueError`; pass `force=True` to submit again.
 
 ### Reload a submitted workflow
 
-After `submit()`, job IDs are persisted to the YAML file. Reload it later to check status:
+`submit()` records the job IDs next to the workflow file. Reload it later to check status:
 
 ```python
 suite = sworkflow.Suite.load_yaml("submit.yaml")

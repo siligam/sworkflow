@@ -57,6 +57,7 @@ Traditional Bash or "Python-flavored Bash" workflows for Slurm often suffer from
 - **Visualization** – generate ASCII or graph-based DAGs before submission
 - **Python API & CLI** – use as a library or standalone tool
 - **Safer workflows** – prevents dependency cycles, ensures correct ordering
+- **Resume** – after a failure, submit only what failed and what depends on it
 - **Config-driven** – define jobs in YAML for reuse and easy editing
 
 ---
