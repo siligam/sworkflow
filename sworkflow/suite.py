@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess as sp
 import graphviz
+import yaml
 from . import utils
 
 default_task = 'sbatch --wrap="sleep 2"'
@@ -88,12 +89,13 @@ class Suite:
         Returns:
             A new :class:`Suite` instance with :attr:`filename` set to the
             given path.
+
+        Raises:
+            ValueError: If the content doesn't have the expected form, e.g. a
+                job without a command.
         """
         d = utils.load_yaml(filename)
-        d = d or {}
-        dependency = d.get("dependency", {})
-        jobs = d.get("jobs", {})
-        job_ids = d.get("job_ids", {})
+        dependency, jobs, job_ids = utils.check_workflow(d)
         c = cls(dependency, jobs, job_ids)
         c.filename = filename
         return c
@@ -111,6 +113,24 @@ class Suite:
         if include_job_ids:
             d["job_ids"] = self.job_ids
         utils.save_yaml(d, filename)
+
+    def _save_job_ids(self):
+        """Write the job IDs to :attr:`filename`, leaving the rest as it is.
+
+        Comments and layout of the workflow file survive. If the file doesn't
+        exist or doesn't describe this suite, it is written from scratch.
+        """
+        try:
+            with open(self.filename) as fid:
+                text = utils.replace_job_ids(fid.read(), self.job_ids)
+            content = utils.check_workflow(yaml.safe_load(text))
+        except (FileNotFoundError, ValueError, yaml.YAMLError):
+            content = None
+        if content == (self.dependency, self.jobs, self.job_ids):
+            with open(self.filename, "w") as fid:
+                fid.write(text)
+        else:
+            self.save_yaml(self.filename)
 
     def prepare_jobs(self):
         """Build the sbatch command strings for all jobs.
@@ -158,10 +178,7 @@ class Suite:
                 at = 0
             extra = [] if "--parsable" in parts else ["--parsable"]
             if task_name in dependency_placeholder:
-                if any(
-                    p in ("-d", "--dependency") or p.startswith("--dependency=")
-                    for p in parts
-                ):
+                if utils.has_dependency_flag(parts):
                     raise ValueError(
                         f"job '{task_name}' has its own --dependency flag and an "
                         "entry under 'dependency'; use only one"
@@ -200,7 +217,7 @@ class Suite:
         if self.job_ids and not (dry_run or force):
             raise ValueError(
                 "workflow already has job_ids (submitted before?); "
-                "pass force=True to submit it again"
+                "use --force (force=True in Python) to submit it again"
             )
         func = (sp.check_output, utils.check_output)[dry_run]
         ordering = utils.task_ordering(self.dependency, self.jobs)
@@ -225,11 +242,12 @@ class Suite:
                     job_id = func(cmd, task_name=task_name)
                 else:
                     job_id = func(cmd)
-                job_ids[task_name] = job_id.decode("utf-8").strip()
+                # on a multi-cluster setup sbatch prints "jobid;cluster"
+                job_ids[task_name] = job_id.decode("utf-8").strip().split(";")[0]
                 submitted += 1
         finally:
             if submitted and not dry_run:
-                self.save_yaml(self.filename)
+                self._save_job_ids()
         return job_ids
 
     def _label(self, name):
@@ -251,7 +269,10 @@ class Suite:
         Returns:
             A :class:`graphviz.Digraph` instance.
         """
-        self.update_status()
+        try:
+            self.update_status()
+        except sp.CalledProcessError:
+            pass  # sacct has printed its error; the graph is still useful
         d = utils.as_dict(self.dependency)
         ordering = utils.task_ordering(self.dependency, self.jobs)
         g = graphviz.Digraph()
@@ -327,7 +348,7 @@ class Suite:
             return result
         if shutil.which("sacct") is None:
             return result
-        jobids = ",".join(self.job_ids.values())
+        jobids = ",".join(str(i) for i in self.job_ids.values())
         cmd = sacct_cmd.format(jobids)
         out = sp.check_output(shlex.split(cmd)).decode("utf-8")
         status = dict([line.strip().split("|") for line in out.splitlines()])

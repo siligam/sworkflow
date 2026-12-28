@@ -54,6 +54,7 @@ def as_dict(dependency):
     for name, value in dependency.items():
         names[name]  # keep jobs without predecessors (e.g. ``singleton``)
         for val in pattern.split(value):
+            val = val.strip()
             if val in keywords:
                 continue
             head = _split_suffix(val)[0]
@@ -83,7 +84,7 @@ def as_tuple(dependency):
     for name, value in dependency.items():
         values = pattern.split(value)
         for val in values:
-            items = iter(val.split(":"))
+            items = iter(v.strip() for v in val.split(":"))
             _type = next(items)
             names[name].append(_type)
             for item in items:
@@ -107,7 +108,7 @@ def _formatted(job_str: str) -> str:
     Returns:
         The same segment with job names wrapped in curly braces.
     """
-    keyword, *names = job_str.split(":")
+    keyword, *names = (s.strip() for s in job_str.split(":"))
     parts = [keyword]
     for name in names:
         head, tail = _split_suffix(name)
@@ -182,6 +183,91 @@ def load_yaml(filename):
     return d
 
 
+def check_workflow(content):
+    """Check the content of a workflow file and return its three sections.
+
+    Args:
+        content: What :func:`load_yaml` returned. Missing or empty sections
+            count as empty.
+
+    Returns:
+        The dicts ``(dependency, jobs, job_ids)``. Job IDs are turned into
+        strings, since a hand-written ID is a number in YAML.
+
+    Raises:
+        ValueError: If the content doesn't have the expected form.
+    """
+    content = content or {}
+    if not isinstance(content, dict):
+        raise ValueError("a workflow file needs the sections 'dependency' and 'jobs'")
+    sections = []
+    for section in ("dependency", "jobs", "job_ids"):
+        entries = content.get(section) or {}
+        if not isinstance(entries, dict):
+            raise ValueError(f"'{section}' must map job names to values")
+        for name, value in entries.items():
+            if not isinstance(name, str):
+                raise ValueError(
+                    f"job name {name!r} in '{section}' is not text; put it in quotes"
+                )
+            if section != "job_ids" and not (isinstance(value, str) and value.strip()):
+                raise ValueError(f"'{name}' in '{section}' must be text, not {value!r}")
+        sections.append(dict(entries))
+    dependency, jobs, job_ids = sections
+    return dependency, jobs, {name: str(i) for name, i in job_ids.items()}
+
+
+def replace_job_ids(text, job_ids):
+    """Return the text of a workflow file with its ``job_ids`` section replaced.
+
+    The new section goes to the end. All other lines, comments included, stay
+    as they are.
+
+    Args:
+        text: The current text of the file.
+        job_ids: Maps each job name to its Slurm job ID.
+    """
+    kept = []
+    section = None  # lines of the old section, while inside it
+    for line in text.splitlines():
+        if section is None and re.match(r"job_ids\s*:", line):
+            section = []
+        elif section is not None and (not line.strip() or line[0] in " \t#"):
+            section.append(line)
+        else:
+            kept += _trailing_comments(section)
+            section = None
+            kept.append(line)
+    kept += _trailing_comments(section)
+    new = yaml.safe_dump({"job_ids": job_ids}, sort_keys=False)
+    return "".join(line + "\n" for line in kept) + new
+
+
+def _trailing_comments(lines):
+    """Return the comments after the last entry; they belong to what follows."""
+    lines = list(lines or [])
+    end = max((i for i, v in enumerate(lines) if v[:1] in (" ", "\t")), default=-1)
+    return lines[end + 1 :]
+
+
+def has_dependency_flag(parts):
+    """Tell whether an sbatch command sets its own ``--dependency``.
+
+    A plain ``-d`` counts only in front of a Slurm condition, since it can also
+    be an argument of the user's script (``job.sh -d data``).
+
+    Args:
+        parts: The command as a list of tokens.
+    """
+    condition = re.compile(r"-d(after\w*:|singleton)")
+    for part, following in zip(parts, [*parts[1:], ""]):
+        if part == "--dependency" or part.startswith("--dependency="):
+            return True
+        if condition.match(part + following if part == "-d" else part):
+            return True
+    return False
+
+
 def save_yaml(content, filename):
     """Write a Python object to a YAML file.
 
@@ -190,7 +276,7 @@ def save_yaml(content, filename):
         filename: Destination file path.
     """
     with open(filename, "w") as fid:
-        yaml.safe_dump(content, fid)
+        yaml.safe_dump(content, fid, sort_keys=False)
     return
 
 

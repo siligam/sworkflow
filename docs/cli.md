@@ -1,6 +1,7 @@
 # CLI Reference
 
 All commands require `-f/--filename` or the `SFILE` environment variable to specify the workflow file.
+The option can come before or after the command: `sworkflow -f workflow.yaml vis` or `sworkflow vis -f workflow.yaml`.
 Problems such as a missing file, an unknown job name or a dependency cycle are reported as a one-line error (exit code 1) instead of a traceback.
 
 ```bash
@@ -46,7 +47,7 @@ This needs the Graphviz `dot` executable; from Python use `Suite.visualize(as_as
 
 ## `sworkflow submit`
 
-Submit all jobs to Slurm in dependency order. Job IDs are written back to the YAML file on completion so `status` can find them.
+Submit all jobs to Slurm in dependency order. Job IDs are written back to the YAML file on completion so `status` can find them; comments and layout of the file are kept.
 
 ```bash
 sworkflow -f workflow.yaml submit [--dry-run] [--force]
@@ -146,5 +147,5 @@ dependency:
 | Jobs stuck in PENDING | Check partition/account constraints; verify `--time`, `--mem`, `--account` flags |
 | `Error: jobs not defined in 'jobs': ...` | A name in `dependency` has no entry under `jobs`; check for a typo |
 | `Error: workflow already has job_ids` | The file was submitted before; use `submit --force` to submit it again (earlier jobs keep running) |
-| `status` shows nothing | Confirm `sacct` is enabled and you have permission to query accounting data |
+| `Error: sacct not found on PATH` or `sacct failed` | Confirm `sacct` is enabled and you have permission to query accounting data |
 | Branch stuck with `DependencyNeverSatisfied` | Cancel the unneeded branch: `scancel <job_id>` |
