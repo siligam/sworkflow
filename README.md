@@ -157,6 +157,7 @@ jobs:              # map[job] -> shell command or path to script
   preprocess: preprocess.sh
   train: train.sh
   postprocess: postprocess.sh
+  eval: eval.sh
 ```
 
 **Note:** If a job value does not include the word `sbatch`, `sworkflow` will automatically prepend
@@ -308,6 +309,7 @@ the text view ignores it. From Python use `suite.visualize(as_ascii=False)`.
 ## ❓ CLI Reference
 
 All commands require `-f/--filename` or the `SFILE` environment variable to specify the workflow file.
+The option can come before or after the command: `sworkflow -f workflow.yaml vis` or `sworkflow vis -f workflow.yaml`.
 Problems such as a missing file, an unknown job name or a dependency cycle are reported as a one-line error (exit code 1) instead of a traceback.
 
 ```bash
@@ -329,7 +331,7 @@ sworkflow -f workflow.yaml vis [--pdf] [--rankdir LR|RL|TB|BT]
 
 ### `sworkflow submit`
 
-Submit all jobs to Slurm in dependency order. Job IDs are written back to the YAML file on completion so `status` can find them.
+Submit all jobs to Slurm in dependency order. Job IDs are written back to the YAML file on completion so `status` can find them; comments and layout of the file are kept.
 
 ```bash
 sworkflow -f workflow.yaml submit [--dry-run] [--force]
@@ -395,7 +397,7 @@ chmod +x examples/minimal/*.sh
   `sbatch` resource flags (`--time`, `--mem`, `--account`, etc.)
 - `Error: jobs not defined in 'jobs': ...` – a name in `dependency` has no entry under `jobs`; check for a typo
 - `Error: workflow already has job_ids` – the file was submitted before; use `--force` to submit it again (the earlier jobs keep running)
-- `status` shows nothing – confirm `sacct` is enabled at your site and you have permission to query accounting data
+- `Error: sacct not found on PATH` or `sacct failed` – confirm `sacct` is enabled at your site and you have permission to query accounting data
 
 ## 🧭 Scope & limitations
 

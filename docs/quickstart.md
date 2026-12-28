@@ -96,6 +96,7 @@ jobs:              # map[job] -> shell command or path to script
   preprocess: preprocess.sh
   train: train.sh
   postprocess: postprocess.sh
+  eval: eval.sh
 ```
 
 See [Dependency syntax](cli.md#dependency-syntax) for the full list of supported conditions.
