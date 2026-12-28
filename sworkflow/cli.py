@@ -1,4 +1,4 @@
-import os
+import shutil
 import subprocess
 from graphlib import CycleError
 
@@ -24,6 +24,7 @@ SFILE=other.yaml sworkflow vis
 class Config:
     def __init__(self):
         self.filename = None
+        self.from_env = False
 
     def load(self):
         """Load and validate the workflow file, turning failures into CLI errors."""
@@ -31,17 +32,37 @@ class Config:
             raise click.UsageError(
                 "no workflow file: use -f/--filename or set the SFILE environment variable"
             )
+        if self.from_env:
+            click.echo(f"suite definition: {self.filename}\n")
         try:
             suite = Suite.load_yaml(self.filename)
             utils.task_ordering(suite.dependency, suite.jobs)
-        except (OSError, yaml.YAMLError) as e:
-            raise click.ClickException(str(e))
-        except CycleError as e:
+        except CycleError as e:  # a ValueError too, so it has to come first
             raise click.ClickException("dependency cycle: " + " -> ".join(e.args[1]))
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            raise click.ClickException(str(e))
         return suite
 
 
 pass_config = click.make_pass_decorator(Config, ensure=True)
+
+
+def _set_filename(ctx, param, value):
+    if value:
+        config = ctx.ensure_object(Config)
+        config.filename = value
+        config.from_env = False
+
+
+# so that `sworkflow vis -f name.yaml` works as well as `sworkflow -f name.yaml vis`
+filename_option = click.option(
+    "-f",
+    "--filename",
+    type=click.Path(),
+    expose_value=False,
+    callback=_set_filename,
+    help="yaml file containing job dependency",
+)
 
 
 @click.group()
@@ -52,7 +73,7 @@ pass_config = click.make_pass_decorator(Config, ensure=True)
     type=click.Path(),
     help="yaml file containing job dependency",
 )
-@pass_config
+@click.pass_context
 def cli(ctx, filename):
     """slurm job dependency management
 
@@ -60,16 +81,18 @@ def cli(ctx, filename):
     ensure expected workflow and then submit the job to slurm. Check the status
     of the submitted job.
 
-    NOTE: All commands require `-f/--filename` flag. Either provide
-    `-f/--filename` option or set the environment variable `SFILE`.
+    NOTE: All commands need a workflow file. Either provide the
+    `-f/--filename` option, before or after the command, or set the
+    environment variable `SFILE`.
     """
-    sfile = os.environ.get("SFILE", None)
-    ctx.filename = filename
-    if sfile:
-        click.echo("suite definition: {}\n".format(sfile))
+    config = ctx.ensure_object(Config)
+    config.filename = filename
+    source = ctx.get_parameter_source("filename")
+    config.from_env = source is click.core.ParameterSource.ENVIRONMENT
 
 
 @cli.command("vis")
+@filename_option
 @click.option(
     "--rankdir",
     default="LR",
@@ -120,6 +143,7 @@ def visualize(ctx, rankdir, pdf):
 
 
 @cli.command()
+@filename_option
 @click.option(
     "--dry-run", is_flag=True, help="simulates job submission with Fake job-ids"
 )
@@ -140,10 +164,15 @@ def submit(ctx, dry_run, force):
         raise click.ClickException(str(e))
     except subprocess.CalledProcessError as e:
         raise click.ClickException(f"sbatch failed: {e}")
+    except FileNotFoundError as e:
+        raise click.ClickException(
+            f"command not found: {e.filename} (is Slurm loaded, e.g. `module load slurm`?)"
+        )
     click.echo(job_ids)
 
 
 @cli.command()
+@filename_option
 @click.option("--vis", is_flag=True, help="shows status in graph visualization")
 @pass_config
 def status(ctx, vis):
@@ -153,7 +182,16 @@ def status(ctx, vis):
     Status of currently running and completed jobs in the suite are displayed.
     """
     suite = ctx.load()
-    res = suite.update_status()
+    try:
+        res = suite.update_status()
+    except subprocess.CalledProcessError as e:
+        raise click.ClickException(f"sacct failed: {e}")
+    if not res and suite.job_ids and shutil.which("sacct") is None:
+        raise click.ClickException(
+            "sacct not found on PATH, can't ask Slurm for the job states"
+        )
+    if not res:
+        click.echo(f"not submitted yet: {ctx.filename} has no job_ids")
     for line in res:
         click.echo("  ".join(x or "UNKNOWN" for x in line))
     if vis:
