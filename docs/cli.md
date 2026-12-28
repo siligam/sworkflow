@@ -150,7 +150,7 @@ All standard Slurm dependency conditions are supported:
 |-----------|---------|
 | `afterok` | Run after all predecessors complete successfully |
 | `afterany` | Run after all predecessors finish (any exit status) |
-| `afternotok` | Run after any predecessor fails |
+| `afternotok` | Run after all predecessors have failed |
 | `after` | Run after predecessors start (no status check) |
 | `aftercorr` | Run after corresponding array tasks complete |
 | `afterburstbuffer` | Run after burst buffer stage-out completes |
@@ -169,9 +169,13 @@ dependency:
   D: afterok:123456:C   # wait for existing job 123456 and for workflow job C
 ```
 
+### Job arrays
+
+`afterok:array` waits for all tasks of the array, `afterok:array_10` only for task 10. With `aftercorr`, each task of one array waits for the task with the same number in the other.
+
 ### Minute-offset syntax
 
-Append `+n` to delay a dependency by `n` minutes after the predecessor starts:
+Append `+n` to `after` to start `n` minutes after the predecessor starts. Slurm accepts this only with `after`:
 
 ```yaml
 dependency:

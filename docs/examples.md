@@ -1,6 +1,6 @@
 # Examples
 
-All examples are in the `examples/` directory and can be run with `sworkflow submit` on any system with Slurm.
+All examples are in the `examples/` directory and can be run with `sworkflow submit` on any system with Slurm. Run them from the top folder of the repository, since the script paths start with `examples/`. If your site needs an account or a partition, set `SBATCH_ACCOUNT` and `SBATCH_PARTITION` first.
 
 ---
 
