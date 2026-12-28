@@ -147,8 +147,9 @@ jobs:
 - These two conditions are **mutually exclusive**: exactly one branch fires
 
 !!! warning "DependencyNeverSatisfied"
-    Whichever branch is not triggered will remain in the Slurm queue indefinitely
-    with status `DependencyNeverSatisfied`. Cancel it manually:
+    Depending on how your site configures Slurm, the branch that is not triggered is
+    cancelled by Slurm, or it stays in the queue with the reason
+    `DependencyNeverSatisfied`. In that case cancel it yourself:
 
     ```bash
     scancel <job_id>

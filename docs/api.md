@@ -12,22 +12,33 @@ The main class for defining, visualizing, and submitting a Slurm workflow.
 
 ---
 
-## Utilities
+## Workflow model
 
-Internal helper functions used by `Suite`. Useful if you want to integrate
-sworkflow's dependency-parsing logic into your own tooling.
+The parsed workflow, as returned by `Suite.workflow()`.
 
-::: sworkflow.utils
+::: sworkflow.model
     options:
       members:
-        - as_dict
-        - as_tuple
-        - as_placeholder
-        - ascii_graph
-        - task_ordering
-        - parse_array_status
-        - check_output
-        - in_jupyter
-        - Default
-        - load_yaml
-        - save_yaml
+        - Workflow
+        - Job
+        - Dependency
+        - Condition
+        - Reference
+
+---
+
+## Resume
+
+::: sworkflow.resume
+
+---
+
+## Run records
+
+::: sworkflow.runs
+
+---
+
+## Slurm
+
+::: sworkflow.slurm

@@ -47,6 +47,7 @@ nav:
   - CLI Reference: cli.md
   - Examples: examples.md
   - API Reference: api.md
+  - Changelog: changelog.md
 
 markdown_extensions:
   - attr_list
