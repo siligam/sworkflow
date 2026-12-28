@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+New author email in the package metadata, no other changes.
+
 ## 0.2.0
 
 **New**
