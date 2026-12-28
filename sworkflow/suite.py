@@ -8,7 +8,7 @@ from . import utils
 from .model import Workflow
 from .resume import plan_resume
 from .runs import Run
-from .slurm import DryRun, Slurm
+from .slurm import DryRun, Slurm, state_of
 
 
 class Suite:
@@ -29,6 +29,9 @@ class Suite:
         status: Maps each job name to its Slurm state (e.g. ``"RUNNING"``, or
             ``"3 COMPLETED, 1 FAILED"`` for a job array), populated by
             :meth:`update_status`.
+        tasks: Maps each job name to its :class:`~sworkflow.slurm.Task` list,
+            with run time, exit code and log file; one entry, or several for a
+            job array. Populated by :meth:`update_status`.
         filename: Path to the workflow file. The runs are recorded next to it,
             see :mod:`sworkflow.runs`.
 
@@ -69,6 +72,7 @@ class Suite:
         self.jobs = jobs or {}
         self.job_ids = job_ids or {}
         self.status = {}
+        self.tasks = {}
         self.filename = None
 
     @classmethod
@@ -173,7 +177,10 @@ class Suite:
         for job in workflow:
             references = job.dependency.references if job.dependency else []
             ids += [r.name for r in references if r.external]
-        return plan_resume(workflow, self.job_ids, slurm.states(ids), rerun)
+        run = Run.latest(self.filename) if self.filename else None
+        records = run.jobs if run and run.job_ids == self.job_ids else {}
+        commands = {n: job["command"] for n, job in records.items() if "command" in job}
+        return plan_resume(workflow, self.job_ids, slurm.states(ids), rerun, commands)
 
     def resume(self, dry_run=False, rerun=(), plan=None):
         """Submit what failed or is missing in the last run.
@@ -208,6 +215,40 @@ class Suite:
             dry_run=dry_run,
         )
 
+    def active(self) -> dict:
+        """Return the jobs of the last run that are waiting or running.
+
+        Returns:
+            Dict mapping job names to their :class:`~sworkflow.slurm.JobState`.
+        """
+        if not self.job_ids:
+            return {}
+        states = Slurm().active()
+        return {n: states[i] for n, i in self.job_ids.items() if i in states}
+
+    def cancel(self, dry_run=False) -> dict:
+        """Cancel the jobs of the last run that are waiting or running.
+
+        :meth:`resume` submits them again later.
+
+        Args:
+            dry_run: Print the commands instead of running them.
+
+        Returns:
+            Dict mapping the names of the cancelled jobs to their job IDs.
+
+        Raises:
+            ValueError: If a job is still active afterwards.
+        """
+        jobs = {name: self.job_ids[name] for name in self.active()}
+        if jobs:
+            slurm = DryRun() if dry_run else Slurm()
+            complaint = slurm.cancel(list(jobs.values())[::-1])
+            left = self.active() if complaint else {}
+            if left:
+                raise ValueError(f"not cancelled: {', '.join(left)}\n{complaint}")
+        return jobs
+
     def _execute(self, workflow, to_submit, kept=None, cancel=(), dry_run=False):
         """Cancel and submit jobs, recording each one as soon as it has an ID."""
         slurm = DryRun() if dry_run else Slurm()
@@ -240,6 +281,7 @@ class Suite:
             if run and submitted:
                 self.job_ids = job_ids
                 self.status = {}
+                self.tasks = {}
                 self.filename = filename
                 if own_file:
                     self.save_yaml(filename, include_job_ids=False)
@@ -325,7 +367,8 @@ class Suite:
 
         Uses ``sacct`` to fetch job states for every ID in :attr:`job_ids`.
         The tasks of a job array are counted by state, e.g.
-        ``"3 COMPLETED, 1 FAILED"``. Results are stored in :attr:`status`.
+        ``"3 COMPLETED, 1 FAILED"``. Results are stored in :attr:`status`, and
+        the run times, exit codes and log files in :attr:`tasks`.
 
         Returns:
             A list of ``(job_name, job_id, state)`` tuples for each job, with
@@ -336,10 +379,11 @@ class Suite:
         slurm = Slurm()
         if not self.job_ids or not slurm.has_accounting():
             return []
-        states = slurm.states(self.job_ids.values())
+        tasks = slurm.tasks(self.job_ids.values())
         result = []
         for name, job_id in self.job_ids.items():
-            state = str(states[job_id]) if job_id in states else None
+            self.tasks[name] = tasks.get(job_id, [])
+            state = str(state_of(tasks[job_id])) if job_id in tasks else None
             self.status[name] = state
             result.append((name, job_id, state))
         return result

@@ -17,6 +17,7 @@ sworkflow vis --rankdir 'TB'
 sworkflow submit --dry-run
 sworkflow submit
 sworkflow resume
+sworkflow cancel
 SFILE=other.yaml sworkflow vis
 
 """
@@ -210,11 +211,57 @@ def resume(ctx, dry_run, rerun):
             action = "keep" if name in plan.keep else "skip"
         state = plan.states.get(name, "not submitted")
         note = "  (can't start any more)" if action == "skip" else ""
+        if name in plan.changed:
+            note = f"  (command changed since then; --rerun {name} submits it again)"
         click.echo(f"{action:<8}{name}  {state}{note}")
     if not plan.submit:
         click.echo("nothing to submit")
         return
     click.echo(_run(suite.resume, dry_run=dry_run, plan=plan))
+
+
+@cli.command()
+@filename_option
+@click.option(
+    "--dry-run", is_flag=True, help="shows what would be cancelled, without doing it"
+)
+@click.option("-y", "--yes", is_flag=True, help="don't ask before cancelling")
+@pass_config
+def cancel(ctx, dry_run, yes):
+    """Cancels the jobs of the last run that are waiting or running
+
+    Shows them and asks first. `resume` submits them again later.
+    """
+    suite = ctx.load()
+    active = _run(suite.active)
+    if not active:
+        click.echo("nothing to cancel")
+        return
+    for name, state in active.items():
+        click.echo(f"{name}  {suite.job_ids[name]}  {state}")
+    if not (dry_run or yes):
+        click.confirm("cancel these jobs?", abort=True)
+    _run(suite.cancel, dry_run=dry_run)
+    if not dry_run:
+        click.echo("cancelled")
+
+
+MAX_LOGS = 3
+
+
+def _details(tasks):
+    """Return the run time of a job, and lines about what failed."""
+    times = [t.elapsed for t in tasks if t.ran and t.elapsed]
+    # "1-00:00:00" is longer than "23:00:00", in both senses
+    longest = max(times, key=lambda t: (len(t), t), default="")
+    failed = [t for t in tasks if t.failed and t.ran and (t.reason or t.log)]
+    lines = []
+    for task in failed[:MAX_LOGS]:
+        parts = [task.id if len(tasks) > 1 else "", task.reason, task.log]
+        lines.append("    " + "  ".join(filter(None, parts)))
+    if len(failed) > MAX_LOGS:
+        lines.append(f"    and {len(failed) - MAX_LOGS} more")
+    return longest, lines
 
 
 @cli.command()
@@ -225,7 +272,8 @@ def status(ctx, vis):
     """Gets the current status of the submitted job suite by querying slurm
     controller.
 
-    Status of currently running and completed jobs in the suite are displayed.
+    Shows the state and the run time of each job, for a job array the longest
+    one. For failed jobs also the exit code and the log file.
     """
     suite = ctx.load()
     try:
@@ -238,7 +286,11 @@ def status(ctx, vis):
         )
     if not res:
         click.echo(f"not submitted yet: no run of {ctx.filename} found")
-    for line in res:
-        click.echo("  ".join(x or "UNKNOWN" for x in line))
+    for name, job_id, state in res:
+        longest, lines = _details(suite.tasks.get(name, []))
+        row = [name, job_id, state or "UNKNOWN", longest]
+        click.echo("  ".join(filter(None, row)))
+        for line in lines:
+            click.echo(line)
     if vis:
         suite.visualize()

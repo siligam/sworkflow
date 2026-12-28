@@ -83,6 +83,7 @@ jobs:
 - **Python API & CLI** – use as a library or standalone tool
 - **Safer workflows** – rejects dependency cycles and unknown job names before anything is submitted, ensures correct ordering
 - **Resume** – after a failure, submit only what failed and what depends on it
+- **Status and cancel** – see run times, exit codes and log files, or cancel the whole workflow with one command
 - **Config-driven** – define jobs in YAML for reuse and easy editing
 
 ---
@@ -90,7 +91,7 @@ jobs:
 ## 📦 Prerequisites
 
 - Python **3.10+**
-- A working Slurm environment (`sbatch`, `sacct`, `scancel` available)
+- A working Slurm environment (`sbatch`, `sacct`, `squeue`, `scancel` available)
 - Optional: [Graphviz](https://graphviz.org) for advanced graph visualization
 
 ---
@@ -382,12 +383,38 @@ replace postprocess  PENDING
 - If the old job is still waiting in the queue, it is cancelled first (`replace`). If it is already running, `resume` refuses and does nothing.
 - A job that can't start any more is skipped, e.g. `afternotok:A` when `A` completed.
 - A job array is submitted again as a whole, once all its tasks are over and at least one failed.
-- A completed job is kept even if you changed its command in the workflow file; use `--rerun`.
+- A completed or active job is kept even if you changed its command in the workflow file. `resume` points this out; use `--rerun` to submit it again. A change inside the script itself is not noticed.
 - If Slurm has no record of a job, `resume` refuses rather than guess. This happens in the first moments after submitting, or when the accounting record has expired. If you are sure the job is not running, name it with `--rerun`.
+
+### `sworkflow cancel`
+
+Cancel the jobs of the last run that are waiting or running. Shows them and asks first.
+
+```bash
+sworkflow -f workflow.yaml cancel [--dry-run] [--yes]
+```
+
+| Option | Description |
+|--------|-------------|
+| `--dry-run` | Show the jobs and the `scancel` commands without running them |
+| `-y`, `--yes` | Don't ask |
+
+`resume` submits the cancelled jobs again later. Jobs of an earlier run that was replaced with `submit --force` are not touched.
 
 ### `sworkflow status`
 
 Query Slurm for the current state of the jobs of the last run. Job arrays are counted by state, e.g. `3 COMPLETED, 1 FAILED`. A job that `sacct` does not know (for example because its accounting record has expired) is shown as `UNKNOWN`.
+
+The last column is the run time, for a job array the one of the longest task. For failed jobs the exit code and the log file follow, for a job array those of the first three failed tasks:
+
+```text
+preprocess  1234  COMPLETED  00:02:29
+train  1235  FAILED  00:00:12
+    exit code 1  /work/project/slurm-1235.out
+postprocess  1236  PENDING
+```
+
+The log file is only shown if your Slurm version reports it.
 
 ```bash
 sworkflow -f workflow.yaml status [--vis]

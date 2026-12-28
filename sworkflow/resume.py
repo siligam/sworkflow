@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass, field
 
 from .model import NeverMet
@@ -20,6 +21,8 @@ class ResumePlan:
         skip: Jobs that can't start any more, e.g. ``afternotok:A`` when ``A``
             completed.
         states: State of the jobs in the earlier run, where there is one.
+        changed: Kept jobs whose command in the workflow file is not the one
+            that was submitted. A change inside a script is not noticed.
     """
 
     submit: dict = field(default_factory=dict)
@@ -27,9 +30,23 @@ class ResumePlan:
     keep: list = field(default_factory=list)
     skip: list = field(default_factory=list)
     states: dict = field(default_factory=dict)
+    changed: list = field(default_factory=list)
 
 
-def plan_resume(workflow, job_ids, states, rerun=()) -> ResumePlan:
+def _is_changed(job, submitted):
+    """Compare a job with the full ``sbatch`` command it was submitted with."""
+    now = job.sbatch()
+    then = shlex.split(submitted)
+    if then == now:
+        return False
+    # without the job IDs that sworkflow put in
+    added = next((p for p in then if p.startswith("--dependency=")), None)
+    if added:
+        then.remove(added)
+    return then != now
+
+
+def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePlan:
     """Compare a workflow with the state of its last run.
 
     A job is submitted if it failed, was never submitted, is listed in
@@ -41,6 +58,8 @@ def plan_resume(workflow, job_ids, states, rerun=()) -> ResumePlan:
         job_ids: Maps job names to the IDs of the last run.
         states: Maps job IDs to :class:`~sworkflow.slurm.JobState`.
         rerun: Names of jobs to submit in any case.
+        commands: Maps job names to the ``sbatch`` commands of the last run,
+            as far as they are known.
 
     Raises:
         ValueError: If Slurm doesn't know a job, or a job that has to be
@@ -78,6 +97,8 @@ def plan_resume(workflow, job_ids, states, rerun=()) -> ResumePlan:
         outdated = any(p in plan.submit for p in job.predecessors)
         if state and not (state.failed or outdated or name in rerun):
             plan.keep.append(name)
+            if commands and name in commands and _is_changed(job, commands[name]):
+                plan.changed.append(name)
             continue
         try:
             waits_for = job.dependency and job.dependency.reduce(is_met)

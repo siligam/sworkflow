@@ -82,6 +82,8 @@ sworkflow -f workflow.yaml resume
 
 The rules are in the [CLI reference](cli.md#sworkflow-resume).
 
+To stop everything that is still waiting or running, use `sworkflow -f workflow.yaml cancel`.
+
 ## Using the `SFILE` environment variable
 
 Set `SFILE` once to avoid repeating `-f workflow.yaml` on every command:

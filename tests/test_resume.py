@@ -38,11 +38,27 @@ for job in args[-1].split(","):
 """
 
 SCANCEL = HEAD + """
-assert args[0] == "--state=PENDING"
-for job in args[1:]:
-    assert open("slurm/" + job).read() == "PENDING"
-    open("slurm/" + job, "w").write("CANCELLED by 1")
-open("log", "a").write(" ".join(["scancel", *args[1:]]) + "\\n")
+only_waiting = args[0] == "--state=PENDING"
+jobs = args[1:] if only_waiting else args
+open("log", "a").write(" ".join(["scancel", *jobs]) + "\\n")
+if os.path.exists("stuck"):
+    sys.exit("scancel: error: no")
+ended = False
+for job in jobs:
+    state = open("slurm/" + job).read()
+    if state == "PENDING" or (state == "RUNNING" and not only_waiting):
+        open("slurm/" + job, "w").write("CANCELLED by 1")
+    ended = ended or state not in ("PENDING", "RUNNING")
+if ended:
+    sys.exit("scancel: error: Invalid job id specified")
+"""
+
+SQUEUE = HEAD + """
+print("7|RUNNING")  # not from this workflow
+for job in sorted(os.listdir("slurm")):
+    state = open("slurm/" + job).read()
+    if state in ("PENDING", "RUNNING", "COMPLETING"):
+        print(job + "|" + state)
 """
 
 
@@ -51,8 +67,8 @@ class FakeSlurm:
         with open("w.yaml", "w") as fid:
             fid.write(text)
 
-    def run(self, *args, ok=True):
-        result = CliRunner().invoke(cli, ["-f", "w.yaml", *args])
+    def run(self, *args, ok=True, answer=None):
+        result = CliRunner().invoke(cli, ["-f", "w.yaml", *args], input=answer)
         assert result.exception is None or isinstance(result.exception, SystemExit), (
             repr(result.exception)
         )
@@ -88,7 +104,8 @@ def slurm(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     os.mkdir("slurm")
     os.mkdir("bin")
-    for name, text in {"sbatch": SBATCH, "sacct": SACCT, "scancel": SCANCEL}.items():
+    fakes = {"sbatch": SBATCH, "sacct": SACCT, "scancel": SCANCEL, "squeue": SQUEUE}
+    for name, text in fakes.items():
         path = os.path.join("bin", name)
         with open(path, "w") as fid:
             fid.write(text)
@@ -295,3 +312,95 @@ def test_from_python_without_a_file(slurm):
         fid.write("FAILED")
     assert suite.resume() == {"A": "102", "B": "103"}
     assert Suite.load_yaml("submit.yaml").job_ids == {"A": "102", "B": "103"}
+
+
+def test_changed_command_is_pointed_out(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETED", B="COMPLETED", C="FAILED")
+    assert "changed" not in slurm.run("resume", "--dry-run")
+    slurm.write("dependency: {B: 'afterok:A', C: 'afterok:B'}\n"
+                "jobs: {A: A.sh, B: B.sh --new, C: C.sh --new}\n")
+    out = slurm.run("resume").splitlines()
+    assert out[0] == "keep    A  COMPLETED"
+    assert out[1].startswith("keep    B  COMPLETED  (command changed")
+    assert "--rerun B" in out[1]
+    assert out[2] == "submit  C  FAILED"
+    # B is kept once more, still with the old command
+    assert "--rerun B" in slurm.run("resume")
+    slurm.run("resume", "--rerun", "B")
+    assert "changed" not in slurm.run("resume")
+
+
+def test_changed_command_with_its_own_dependency(slurm):
+    slurm.write("jobs: {A: '--dependency=singleton A.sh'}\n")
+    slurm.run("submit")
+    slurm.set(A="COMPLETED")
+    assert "changed" not in slurm.run("resume")
+    slurm.write("jobs: {A: '--dependency=singleton B.sh'}\n")
+    assert "changed" in slurm.run("resume")
+
+
+def test_cancel(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETED", B="RUNNING")
+    out = slurm.run("cancel", answer="y\n")
+    assert "B  101  RUNNING" in out and "C  102  PENDING" in out
+    assert "A  100" not in out
+    # what waits goes first, and only then what runs
+    assert slurm.log() == ["scancel 102 101", "scancel 102 101"]
+    assert "nothing to cancel" in slurm.run("cancel")
+    slurm.run("resume")
+    assert slurm.log() == ["sbatch B.sh", "sbatch --dependency=afterok:103 C.sh"]
+
+
+def test_cancel_asks_first(slurm):
+    slurm.started(CHAIN, "A", "B", "C")
+    slurm.run("cancel", ok=False, answer="n\n")
+    slurm.run("cancel", ok=False)  # nobody there to answer
+    assert "scancel 102 101 100" in slurm.run("cancel", "--dry-run")
+    assert slurm.log() == []
+    slurm.run("cancel", "--yes")
+    assert len(slurm.log()) == 2
+
+
+def test_cancel_leaves_out_a_job_that_is_just_ending(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETING", B="RUNNING")
+    assert "A  100" not in slurm.run("cancel", "--yes")
+    assert slurm.log() == ["scancel 102 101", "scancel 102 101"]
+
+
+def test_failed_cancel_names_the_jobs_that_are_left(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETED", B="RUNNING")
+    with open("stuck", "w"):
+        pass
+    out = slurm.run("cancel", "--yes", ok=False)
+    assert "not cancelled: B, C" in out and "scancel: error: no" in out
+    assert "cancelled\n" not in out.replace("not cancelled", "")
+
+
+def test_cancel_before_submit(slurm):
+    slurm.write("jobs: {A: A.sh}\n")
+    assert "nothing to cancel" in slurm.run("cancel")
+
+
+def test_status_of_a_failed_job(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="ID|COMPLETED|00:02:00|0:0|/w/a.out",
+                  B="ID|FAILED|1-00:00:12|1:0|/w/b|1.out",
+                  C="ID|CANCELLED by 0|00:00:00|0:0|/w/c.out")
+    assert slurm.run("status").splitlines() == [
+        "A  100  COMPLETED  00:02:00",
+        "B  101  FAILED  1-00:00:12",
+        "    exit code 1  /w/b|1.out",
+        "C  102  CANCELLED",
+    ]
+
+
+def test_status_of_an_array(slurm):
+    rows = ["ID_1|COMPLETED|00:00:09|0:0|/w/1", "ID_2|OUT_OF_MEMORY|00:00:10|0:125|/w/2"]
+    rows += [f"ID_{i}|FAILED|00:00:01|2:0|" for i in range(3, 7)]
+    slurm.started({}, "A", A="\n".join([*rows, "ID_[7-9]|PENDING|00:00:00|0:0|"]))
+    assert slurm.run("status").splitlines() == [
+        "A  100  4 FAILED, 3 PENDING, 1 COMPLETED, 1 OUT_OF_MEMORY  00:00:10",
+        "    100_2  signal 125  /w/2",
+        "    100_3  exit code 2",
+        "    100_4  exit code 2",
+        "    and 2 more",
+    ]

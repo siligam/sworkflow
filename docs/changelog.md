@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+**New**
+
+- `sworkflow cancel` (`Suite.cancel()`) cancels the jobs of the last run that are waiting or running.
+- `status` shows the run time, and for failed jobs the exit code and the log file. In Python they are in `Suite.tasks`.
+- `resume` points out kept jobs whose command in the workflow file has changed since they were submitted.
+
 ## 0.2.1
 
 New author email in the package metadata, no other changes.
