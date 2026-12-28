@@ -6,6 +6,16 @@
 - A working Slurm environment (`sbatch`, `squeue`, `sacct` available on PATH)
 - Optional: [Graphviz](https://graphviz.org) for PDF graph rendering
 
+!!! warning "Package name"
+
+    The package is called `sworkflow-hpc` on PyPI, because `sworkflow` belongs to a different project there. The command and the Python import are still `sworkflow`.
+
+## Install the latest release
+
+```bash
+pip install sworkflow-hpc
+```
+
 ## Install from source
 
 Clone the repository and install with pip:

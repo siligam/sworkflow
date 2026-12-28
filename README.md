@@ -96,7 +96,15 @@ jobs:
 
 ## 🔧 Installation
 
-Clone the repository and install:
+> **Note:** the package is called `sworkflow-hpc` on PyPI, because `sworkflow` belongs to a different project there. The command and the Python import are still `sworkflow`.
+
+Install the latest release:
+
+```bash
+pip install sworkflow-hpc
+```
+
+Or clone the repository and install:
 
 ```bash
 git clone https://github.com/siligam/sworkflow.git
