@@ -6,6 +6,16 @@
 - A working Slurm environment (`sbatch`, `squeue`, `sacct` available on PATH)
 - Optional: [Graphviz](https://graphviz.org) for PDF graph rendering
 
+!!! warning "Not on PyPI"
+
+    `pip install sworkflow` doesn't work. That name on PyPI belongs to a different, unrelated project.
+
+## Install the latest release
+
+```bash
+pip install git+https://github.com/siligam/sworkflow.git@v0.1.0
+```
+
 ## Install from source
 
 Clone the repository and install with pip:

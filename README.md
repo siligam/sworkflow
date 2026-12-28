@@ -96,7 +96,15 @@ jobs:
 
 ## 🔧 Installation
 
-Clone the repository and install:
+> **Note:** `pip install sworkflow` doesn't work. That name on PyPI belongs to a different, unrelated project.
+
+Install the latest release from GitHub:
+
+```bash
+pip install git+https://github.com/siligam/sworkflow.git@v0.1.0
+```
+
+Or clone the repository and install:
 
 ```bash
 git clone https://github.com/siligam/sworkflow.git
