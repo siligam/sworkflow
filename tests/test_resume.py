@@ -404,3 +404,37 @@ def test_status_of_an_array(slurm):
         "    100_4  exit code 2",
         "    and 2 more",
     ]
+
+
+def test_resume_after_completed_task_of_active_array(slurm):
+    # Task 1 finished, although the rest of the array is still running.
+    slurm.started({"B": "afterok:A_1"}, "A", "B",
+                  A="ID_1|COMPLETED\nID_2|RUNNING", B="FAILED")
+    slurm.run("resume")
+    assert slurm.log() == ["sbatch B.sh"]
+    assert Suite.load_yaml("w.yaml").job_ids["A"] == "100"
+
+
+def test_resume_skips_unreachable_task_dependency(slurm):
+    slurm.started({"B": "afterok:A_1"}, "A", "B",
+                  A="ID_1|FAILED\nID_2|RUNNING", B="CANCELLED by 0")
+    assert "skip    B" in slurm.run("resume")
+    assert slurm.log() == []
+
+
+def test_resume_keeps_dependency_on_running_task(slurm):
+    slurm.started({"B": "afterok:A_2"}, "A", "B",
+                  A="ID_1|COMPLETED\nID_2|RUNNING", B="FAILED")
+    out = slurm.run("resume", "--dry-run")
+    assert "--dependency=afterok:100_2" in out
+    assert slurm.log() == []
+
+
+def test_resume_after_completed_external_array_task(slurm):
+    with open("slurm/100", "w") as fid:
+        fid.write("PENDING")
+    slurm.started({"B": "afterok:100_1"}, "B", B="FAILED")
+    with open("slurm/100", "w") as fid:
+        fid.write("100_1|COMPLETED\n100_2|FAILED")
+    slurm.run("resume")
+    assert slurm.log() == ["sbatch B.sh"]

@@ -73,11 +73,17 @@ def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePla
 
     def is_met(kind, reference):
         if reference.external:
-            state = None if reference.task else states.get(reference.name)
+            state = states.get(reference.name + reference.task)
         elif reference.name in plan.submit:
             state = None
+        elif reference.task and reference.name in job_ids:
+            # A single task can already be finished while its array is active.
+            state = states.get(job_ids[reference.name] + reference.task)
         else:  # kept, or skipped and possibly never submitted
             state = plan.states.get(reference.name, JobState("CANCELLED"))
+        if reference.task and reference.delay:
+            # A terminal state alone cannot establish the required time offset.
+            return None
         if state is None or not state.finished:
             return None
         if kind in ("afterok", "aftercorr"):
