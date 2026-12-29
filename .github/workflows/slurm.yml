@@ -1,0 +1,52 @@
+name: Real Slurm
+
+# Not a required check: it depends on an image from somebody else.
+on:
+  pull_request:
+    paths:
+      - "sworkflow/**"
+      - "tests/real_slurm.py"
+      - ".github/workflows/slurm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # https://github.com/giovtorres/slurm-docker, 26.11.1-rl10
+  IMAGE: giovtorres/slurm-docker@sha256:4589e760e7856a75e6b83dff1defdf6d5db5deec930e93176b1ca3bf026115c0
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # the folder is copied into the container
+
+      - name: Start Slurm
+        # MinJobAge: forget finished jobs after 30 s instead of 5 min
+        run: |
+          docker run --detach --privileged --init --name slurm --hostname slurmctl \
+            --entrypoint bash "$IMAGE" -c \
+            'sed -i "s/^MinJobAge=.*/MinJobAge=30/" /etc/slurm/slurm.conf && exec docker-entrypoint.sh'
+          timeout 180 bash -c \
+            'until [ "$(docker exec slurm sinfo -h -t idle -o %D)" = 3 ]; do sleep 3; done'
+          docker exec slurm scontrol show config | grep -E "MinJobAge|SLURM_VERSION"
+
+      - name: Install sworkflow
+        run: |
+          docker cp . slurm:/src
+          docker exec slurm python3 -m venv /venv
+          docker exec slurm /venv/bin/pip install -q -e "/src[dev]"
+
+      - name: Run tests
+        # -rA shows the answers of Slurm also for the tests that pass
+        run: |
+          docker exec -w /src slurm bash -c \
+            'PATH=/venv/bin:$PATH pytest -v -rA --tb=short tests/real_slurm.py'
+
+      - name: Slurm logs
+        if: failure()
+        run: docker logs --tail 200 slurm
