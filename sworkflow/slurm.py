@@ -11,6 +11,12 @@ import subprocess as sp
 from collections import Counter
 from dataclasses import dataclass
 
+from .arrays import task_numbers
+
+# Not a state of Slurm: a task of a job array that neither sacct nor squeue lists.
+# With `aftercorr`, sacct never shows a task that was cancelled before it started.
+MISSING = "MISSING"
+
 # States a job doesn't leave any more. Everything else counts as still active,
 # so a state missing here never leads to a job being submitted twice.
 FAILED_STATES = {
@@ -18,6 +24,7 @@ FAILED_STATES = {
     "CANCELLED",
     "DEADLINE",
     "FAILED",
+    MISSING,
     "NODE_FAIL",
     "OUT_OF_MEMORY",
     "PREEMPTED",
@@ -62,7 +69,7 @@ class Task:
 
     Attributes:
         id: ID as Slurm writes it, e.g. ``"12"`` or ``"12_3"``.
-        state: Slurm state, e.g. ``"FAILED"``.
+        state: Slurm state, e.g. ``"FAILED"``, or ``"MISSING"``.
         elapsed: Run time as Slurm writes it, e.g. ``"1-02:30:00"``.
         exit_code: ``"code:signal"``, e.g. ``"1:0"``.
         log: Path of the output file, ``""`` if Slurm doesn't tell.
@@ -80,13 +87,15 @@ class Task:
 
     @property
     def ran(self) -> bool:
-        """``False`` for a job that was cancelled before it started."""
+        """``False`` for a job that is over but never started."""
         never = self.state == "CANCELLED" and self.elapsed == "00:00:00"
-        return self.state != "PENDING" and not never
+        return self.state not in ("PENDING", MISSING) and not never
 
     @property
     def reason(self) -> str:
         """The exit code in words, ``""`` for 0."""
+        if self.state == MISSING:
+            return "never started, not known to Slurm"
         code, _, signal = self.exit_code.partition(":")
         if signal.strip("0"):
             return f"signal {signal}"
@@ -134,38 +143,64 @@ class Slurm:
         # the job before them is cancelled
         return [["scancel", "--state=PENDING", *job_ids], ["scancel", *job_ids]]
 
-    def active(self) -> dict:
-        """Ask ``squeue`` for the user's jobs that are waiting or running.
+    def queued(self) -> dict:
+        """Ask ``squeue`` for the user's jobs.
 
-        Unlike ``sacct`` it knows a job right after it was submitted. Jobs that
-        are just ending (``COMPLETING``) are left out.
+        Unlike ``sacct`` it knows a job right after it was submitted, and all
+        the waiting tasks of a job array.
+
+        Returns:
+            Maps job IDs to a dict with the state of each array task by its
+            number; for a plain job the number is ``None``.
+        """
+        out = sp.check_output(
+            ["squeue", "--me", "--noheader", "--array", "--format=%F|%K|%T"]
+        )
+        found = {}
+        for line in out.decode("utf-8").splitlines():
+            job_id, number, state = line.strip().split("|")
+            number = int(number) if number.isdigit() else None
+            found.setdefault(job_id, {})[number] = state
+        return found
+
+    def active(self, queued=None) -> dict:
+        """Return the user's jobs that are waiting or running.
+
+        Jobs that are just ending (``COMPLETING``) are left out.
+
+        Args:
+            queued: The result of :meth:`queued`, if you already have it.
 
         Returns:
             Maps job IDs to :class:`JobState`.
         """
-        out = sp.check_output(["squeue", "--me", "--noheader", "--array", "--format=%F|%T"])
         found = {}
-        for line in out.decode("utf-8").splitlines():
-            job_id, _, state = line.strip().partition("|")
-            if state != "COMPLETING":
-                found.setdefault(job_id, []).append(state)
-        return {job_id: JobState(*states) for job_id, states in found.items()}
+        for job_id, tasks in (self.queued() if queued is None else queued).items():
+            states = [state for state in tasks.values() if state != "COMPLETING"]
+            if states:
+                found[job_id] = JobState(*states)
+        return found
 
     @staticmethod
     def has_accounting() -> bool:
         return shutil.which("sacct") is not None
 
-    def states(self, job_ids, *, include_tasks=False) -> dict:
+    def states(self, job_ids, *, include_tasks=False, arrays=None, queued=None) -> dict:
         """Ask ``sacct`` for the states.
 
         Args:
             include_tasks: Also give the state of each array task, under its
                 full ID (e.g. ``"12_3"``).
+            arrays: Maps the IDs of job arrays to their tasks, e.g. ``"1-3"``,
+                as far as they are known.
+            queued: The result of :meth:`queued`, asked for before this call.
+                Together with ``arrays`` it adds the tasks ``sacct`` leaves out.
 
         Returns:
             Maps job IDs to :class:`JobState`. IDs unknown to Slurm are missing.
         """
         rows_by_job = self._sacct(job_ids, "jobid,state")
+        _add_left_out(rows_by_job, arrays or {}, queued or {})
         states = {i: state_of(rows) for i, rows in rows_by_job.items()}
         if include_tasks:
             for job_id, rows in rows_by_job.items():
@@ -174,8 +209,12 @@ class Slurm:
                         states[f"{job_id}_{number}"] = JobState(row.state)
         return states
 
-    def tasks(self, job_ids) -> dict:
+    def tasks(self, job_ids, *, arrays=None, queued=None) -> dict:
         """Ask ``sacct`` for the states, run times, exit codes and log files.
+
+        Args:
+            arrays: See :meth:`states`.
+            queued: See :meth:`states`.
 
         Returns:
             Maps job IDs to a list of :class:`Task`. IDs unknown to Slurm are
@@ -184,11 +223,13 @@ class Slurm:
         fields = "jobid,state,elapsed,exitcode"
         try:
             # an older Slurm doesn't know the log file and answers with an error
-            return self._sacct(
+            rows_by_job = self._sacct(
                 job_ids, fields + ",stdout", "--expand-patterns", stderr=sp.DEVNULL
             )
         except sp.CalledProcessError:
-            return self._sacct(job_ids, fields)
+            rows_by_job = self._sacct(job_ids, fields)
+        _add_left_out(rows_by_job, arrays or {}, queued or {})
+        return rows_by_job
 
     @staticmethod
     def _sacct(job_ids, fields, *options, **kwargs):
@@ -230,6 +271,24 @@ class DryRun(Slurm):
         return ""
 
 
+def _add_left_out(rows_by_job, arrays, queued):
+    """Add the array tasks that ``sacct`` doesn't list.
+
+    Slurm splits an array with ``aftercorr`` into single tasks, and ``sacct``
+    then shows only one of those that wait.
+    """
+    for job_id, rows in rows_by_job.items():
+        listed = [_task_numbers(row.id) for row in rows]
+        if not all(listed):
+            continue  # not an array
+        waiting = queued.get(job_id, {})
+        expected = {n for n in waiting if n is not None}
+        if job_id in arrays:
+            expected.update(task_numbers(arrays[job_id]))
+        for number in sorted(expected.difference(*listed)):
+            rows.append(Task(f"{job_id}_{number}", waiting.get(number, MISSING)))
+
+
 def state_of(tasks) -> JobState:
     """Combine the rows of one job."""
     # a plain job has no task numbers and counts once
@@ -242,11 +301,4 @@ def _task_numbers(row_id) -> list:
     Tasks that never started share a row: ``12_[1-3,7-9:2%4]``.
     """
     match = re.search(r"_(?:(\d+)|\[([\d,:-]+)(?:%\d+)?\])$", row_id)
-    if not match:
-        return []
-    numbers = []
-    for part in (match[1] or match[2]).split(","):
-        span, _, step = part.partition(":")
-        first, _, last = span.partition("-")
-        numbers += range(int(first), int(last or first) + 1, int(step or 1))
-    return numbers
+    return task_numbers(match[1] or match[2]) if match else []

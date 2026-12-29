@@ -125,6 +125,27 @@ def test_resume_after_one_task_of_a_running_array(submit, tmp_path):
     assert re.search(r"^arr .*\bRUNNING\b", sworkflow("status"), re.MULTILINE)
 
 
+def test_cancelled_task_of_an_aftercorr_array(submit):
+    submit(
+        {
+            "a": "--array=1-3 --wrap='test $SLURM_ARRAY_TASK_ID != 2 || sleep 500'",
+            "b": "--array=1-3 --wrap=true",
+            "c": "--wrap=true",
+        },
+        {"b": "aftercorr:a", "c": "afterok:b"},
+    )
+    wait_for("b", "2 COMPLETED, 1 PENDING")
+    b = job_id("b")
+    call("scancel", f"{b}_2")
+    wait_for("b", "2 COMPLETED, 1 (MISSING|CANCELLED)")
+    # to see in the log what Slurm still knows
+    call("sacct", "-X", "--duplicates", "--format=jobid,jobidraw,state", "-j", b)
+    out = sworkflow("resume")
+    assert re.search(r"^keep +a ", out, re.MULTILINE)
+    assert re.search(r"^submit +b ", out, re.MULTILINE)
+    assert "--dependency=afterok:" in runs()[1]["c"]["command"]
+
+
 @pytest.mark.parametrize("state, command", [("RUNNING", "sleep 500"), ("FAILED", "false")])
 def test_resume_keeps_a_requeued_job(submit, state, command):
     submit({"a": f"--requeue --wrap='{command}'"})

@@ -14,6 +14,8 @@ from datetime import datetime
 
 import yaml
 
+from .arrays import array_of
+
 _NAME = re.compile(r"run-(\d+)\.yaml")
 
 
@@ -38,7 +40,8 @@ class Run:
 
     Attributes:
         path: The file of this run.
-        jobs: Maps job names to ``{"id": ..., "command": ...}``.
+        jobs: Maps job names to ``{"id": ..., "command": ...}``, for a job array
+            also ``"array"`` with its tasks, e.g. ``"1-3"``.
         workflow: Name of the workflow file, None in runs from before 0.3.2.
     """
 
@@ -59,6 +62,19 @@ class Run:
     @property
     def job_ids(self) -> dict:
         return {name: job["id"] for name, job in self.jobs.items()}
+
+    @property
+    def arrays(self) -> dict:
+        """Map the IDs of the job arrays to their tasks, as far as they are known.
+
+        Runs from before 0.3.3 only tell if ``--array`` is in the command.
+        """
+        found = {}
+        for job in self.jobs.values():
+            array = job.get("array") or array_of(shlex.split(job.get("command", "")))
+            if array:
+                found[job["id"]] = str(array)
+        return found
 
     @classmethod
     def latest(cls, filename):
@@ -121,6 +137,9 @@ class Run:
     def add(self, name, job_id, command):
         """Add a job and save at once, so that a crash loses nothing."""
         self.jobs[name] = {"id": job_id, "command": shlex.join(command)}
+        array = array_of(command, read_script=True)
+        if array:
+            self.jobs[name]["array"] = array
         self.save()
 
     def save(self):

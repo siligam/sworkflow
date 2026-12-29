@@ -63,13 +63,15 @@ if ended:
 """
 
 SQUEUE = HEAD + """
-print("7|RUNNING")  # not from this workflow
+print("7|N/A|RUNNING")  # not from this workflow
 for job in sorted(os.listdir("slurm")):
     state = open("slurm/" + job).read()
     if state in ("PENDING", "RUNNING", "COMPLETING"):
-        print(job + "|" + state)
+        print(job + "|N/A|" + state)
+if os.path.exists("queue"):  # array tasks
+    print(open("queue").read())
 if os.path.exists("requeued"):  # sacct still has the old state
-    print(open("requeued").read() + "|PENDING")
+    print(open("requeued").read() + "|N/A|PENDING")
 """
 
 

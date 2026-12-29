@@ -37,7 +37,7 @@ def test_slurm_without_the_log_file_field():
 
 
 def test_active_counts_the_tasks_of_an_array():
-    out = b"12|RUNNING\n12|PENDING\n12|PENDING\n13|COMPLETING\n"
+    out = b"12|1|RUNNING\n12|2|PENDING\n12|3|PENDING\n13|N/A|COMPLETING\n"
     with patch("subprocess.check_output", return_value=out):
         active = Slurm().active()
     assert {i: str(s) for i, s in active.items()} == {
