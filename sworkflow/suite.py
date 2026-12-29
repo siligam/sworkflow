@@ -158,6 +158,11 @@ class Suite:
         to_submit = {job.name: job.dependency for job in workflow}
         return self._execute(workflow, to_submit, dry_run=dry_run)
 
+    def _last_run(self):
+        """Return the record of the run that :attr:`job_ids` is from, or None."""
+        run = Run.latest(self.filename) if self.filename else None
+        return run if run and run.job_ids == self.job_ids else None
+
     def plan_resume(self, rerun=()):
         """Work out what :meth:`resume` would do, without doing it.
 
@@ -173,7 +178,9 @@ class Suite:
         if not slurm.has_accounting():
             raise ValueError("sacct not found on PATH, can't ask Slurm for the job states")
         workflow = self.workflow()
-        active = slurm.active()
+        # before sacct: a task that starts in between is then in one of the two
+        queued = slurm.queued()
+        active = slurm.active(queued)
         lost = [
             f"{name} ({job_id})"
             for name, job_id in self.job_ids.items()
@@ -188,10 +195,11 @@ class Suite:
         for job in workflow:
             references = job.dependency.references if job.dependency else []
             ids += [r.name for r in references if r.external]
-        run = Run.latest(self.filename) if self.filename else None
-        records = run.jobs if run and run.job_ids == self.job_ids else {}
+        run = self._last_run()
+        records = run.jobs if run else {}
         commands = {n: job["command"] for n, job in records.items() if "command" in job}
-        states = slurm.states(ids, include_tasks=True)
+        arrays = run.arrays if run else {}
+        states = slurm.states(ids, include_tasks=True, arrays=arrays, queued=queued)
         for job_id, state in active.items():
             # Slurm can put e.g. a preempted job back into the queue by itself
             if job_id in states and states[job_id].failed:
@@ -406,7 +414,8 @@ class Suite:
 
         Uses ``sacct`` to fetch job states for every ID in :attr:`job_ids`.
         The tasks of a job array are counted by state, e.g.
-        ``"3 COMPLETED, 1 FAILED"``. Results are stored in :attr:`status`, and
+        ``"3 COMPLETED, 1 FAILED"``; ``MISSING`` are tasks that never started
+        and that Slurm doesn't list. Results are stored in :attr:`status`, and
         the run times, exit codes and log files in :attr:`tasks`.
 
         Returns:
@@ -418,7 +427,11 @@ class Suite:
         slurm = Slurm()
         if not self.job_ids or not slurm.has_accounting():
             return []
-        tasks = slurm.tasks(self.job_ids.values())
+        run = self._last_run()
+        arrays = run.arrays if run else {}
+        # before sacct: a task that starts in between is then in one of the two
+        queued = slurm.queued() if arrays else {}
+        tasks = slurm.tasks(self.job_ids.values(), arrays=arrays, queued=queued)
         result = []
         for name, job_id in self.job_ids.items():
             self.tasks[name] = tasks.get(job_id, [])

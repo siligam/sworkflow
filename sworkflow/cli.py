@@ -7,6 +7,7 @@ import graphviz
 import yaml
 
 from . import Suite
+from .slurm import MISSING
 
 """
 
@@ -256,7 +257,9 @@ def _details(tasks):
     times = [t.elapsed for t in tasks if t.ran and t.elapsed]
     # "1-00:00:00" is longer than "23:00:00", in both senses
     longest = max(times, key=lambda t: (len(t), t), default="")
-    failed = [t for t in tasks if t.failed and t.ran and (t.reason or t.log)]
+    failed = [
+        t for t in tasks if t.failed and (t.ran or t.state == MISSING) and (t.reason or t.log)
+    ]
     lines = []
     for task in failed[:MAX_LOGS]:
         parts = [task.id if len(tasks) > 1 else "", task.reason, task.log]

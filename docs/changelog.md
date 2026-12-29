@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+
+- `resume` and `status` notice array tasks that `sacct` leaves out. In an array with `aftercorr`, `sacct` lists only one of the waiting tasks, and never one that was cancelled before it started. Such an array looked complete, and `resume` could submit the next job on incomplete results. Now `status` shows these tasks as `PENDING` or `MISSING`, and `resume` submits the array again. The tasks of an array are recorded with each run; for runs from older versions this only works if `--array` is in the workflow file, not in the script.
+
 ## 0.3.2
 
 **Fixed**

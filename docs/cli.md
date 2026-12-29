@@ -97,7 +97,7 @@ replace postprocess  PENDING
 - A job that can't start any more is skipped, e.g. `afternotok:A` when `A` completed. If it is still waiting in the queue, it is cancelled.
 - If you removed or renamed a job in the workflow file while its old Slurm job is still active, `resume` refuses and names it.
 - If the workflow was resumed somewhere else in the meantime, `resume` refuses.
-- A job array is submitted again as a whole, once all its tasks are over and at least one failed.
+- A job array is submitted again as a whole, once all its tasks are over and at least one failed or never ran.
 - A completed or active job is kept even if you changed its command in the workflow file. `resume` points this out; use `--rerun` to submit it again. A change inside the script itself is not noticed.
 - If Slurm has no record of a job, `resume` refuses rather than guess. This happens in the first moments after submitting, or when the accounting record has expired. If you are sure the job is not running, name it with `--rerun`.
 
@@ -123,6 +123,8 @@ sworkflow -f workflow.yaml cancel [--dry-run] [--yes]
 ## `sworkflow status`
 
 Query Slurm for the current state of the jobs of the last run. Job arrays are counted by state, e.g. `3 COMPLETED, 1 FAILED`. A job that `sacct` does not know (for example because its accounting record has expired) is shown as `UNKNOWN`.
+
+`MISSING` are tasks of a job array that never started and that Slurm doesn't list any more, e.g. cancelled while they waited with `aftercorr`.
 
 The last column is the run time, for a job array the one of the longest task. For failed jobs the exit code and the log file follow, for a job array those of the first three failed tasks:
 
