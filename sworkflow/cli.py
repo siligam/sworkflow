@@ -211,10 +211,12 @@ def resume(ctx, dry_run, rerun):
             action = "keep" if name in plan.keep else "skip"
         state = plan.states.get(name, "not submitted")
         note = "  (can't start any more)" if action == "skip" else ""
+        if action == "skip" and name in plan.cancel:
+            note = "  (can't start any more, is cancelled)"
         if name in plan.changed:
             note = f"  (command changed since then; --rerun {name} submits it again)"
         click.echo(f"{action:<8}{name}  {state}{note}")
-    if not plan.submit:
+    if not (plan.submit or plan.cancel):
         click.echo("nothing to submit")
         return
     click.echo(_run(suite.resume, dry_run=dry_run, plan=plan))

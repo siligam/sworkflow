@@ -31,6 +31,9 @@ job = str(100 + len(os.listdir("slurm")))
 open("slurm/" + job, "w").write("PENDING")
 open("log", "a").write(" ".join(["sbatch", *args[1:]]) + "\\n")
 print(job)
+if "--wait" in args:
+    open("slurm/" + job, "w").write("FAILED")
+    sys.exit(1)
 """
 
 SACCT = HEAD + """
@@ -48,6 +51,8 @@ open("log", "a").write(" ".join(["scancel", *jobs]) + "\\n")
 if os.path.exists("stuck"):
     sys.exit("scancel: error: no")
 ended = False
+if os.path.exists("starts"):  # just before scancel gets there
+    open("slurm/" + open("starts").read(), "w").write("RUNNING")
 for job in jobs:
     state = open("slurm/" + job).read()
     if state == "PENDING" or (state == "RUNNING" and not only_waiting):
@@ -63,6 +68,8 @@ for job in sorted(os.listdir("slurm")):
     state = open("slurm/" + job).read()
     if state in ("PENDING", "RUNNING", "COMPLETING"):
         print(job + "|" + state)
+if os.path.exists("requeued"):  # sacct still has the old state
+    print(open("requeued").read() + "|PENDING")
 """
 
 
@@ -497,3 +504,161 @@ def test_waiting_for_one_task(task, kind, rest, external):
         assert (left and left.render({"A": "100"})) == (
             kind.format("100") if expected == "wait" else None
         )
+
+
+def write(path, text):
+    with open(path, "w") as fid:
+        fid.write(text)
+
+
+@pytest.mark.parametrize("state", ["RUNNING", "PENDING"])
+def test_active_job_that_is_not_in_the_file_any_more(slurm, state):
+    slurm.started({"B": "afterany:A"}, "A", "B", A="FAILED", B=state)
+    slurm.write("jobs: {A: A.sh, B2: B.sh}\ndependency: {B2: 'afterany:A'}\n")
+    assert "B (101)" in slurm.run("resume", ok=False)
+    assert slurm.log() == []
+    write("slurm/101", "COMPLETED")
+    slurm.run("resume")
+    assert slurm.log() == ["sbatch A.sh", "sbatch --dependency=afterany:102 B.sh"]
+
+
+def test_replaced_jobs_are_cancelled_last_one_first(slurm):
+    # otherwise C could start as soon as B is cancelled
+    slurm.started({"B": "afterok:A", "C": "afterany:B"}, "A", "B", "C", A="FAILED")
+    slurm.run("resume")
+    assert slurm.log()[0] == "scancel 102 101"
+
+
+def test_job_that_starts_before_it_can_be_replaced(slurm):
+    slurm.started({"B": "afterok:A"}, "A", "B", A="COMPLETED")
+    write("starts", "101")
+    assert "B (101)" in slurm.run("resume", "--rerun", "A", ok=False)
+    assert slurm.log() == ["scancel 101"]
+    assert os.listdir("w.runs") == ["run-001.yaml"]
+
+
+@pytest.mark.parametrize("state", ["COMPLETED", "RUNNING"])
+def test_any_of_that_was_met_by_a_kept_job(slurm, state):
+    slurm.started({"C": "afterok:A?afterok:B"}, "A", "B", "C",
+                  A="COMPLETED", B="FAILED", C=state)
+    slurm.run("resume")
+    assert slurm.log() == ["sbatch B.sh"]
+
+
+def test_waiting_job_whose_dependency_was_removed(slurm):
+    slurm.started({"B": "afterok:A"}, "A", "B", A="FAILED")
+    slurm.write("jobs: {A: A.sh, B: B.sh}\n")
+    assert "replace B" in slurm.run("resume")
+    assert slurm.log() == ["scancel 101", "sbatch A.sh", "sbatch B.sh"]
+
+
+def test_waiting_job_whose_dependency_was_changed(slurm):
+    dep = {"C": "afterok:A"}
+    slurm.started(dep, "A", "B", "C", A="RUNNING", B="RUNNING")
+    slurm.write("jobs: {A: A.sh, B: B.sh, C: C.sh}\ndependency: {C: 'afterok:A:B'}\n")
+    slurm.run("resume")
+    assert slurm.log() == ["scancel 102", "sbatch --dependency=afterok:100:101 C.sh"]
+
+
+@pytest.mark.parametrize("dependency", [
+    "afterok:A:B", "afterok:A,afterany:B", "afterok:A?afterok:B", "after:B+5", "singleton"])
+def test_waiting_job_with_the_same_dependency_is_kept(slurm, dependency):
+    slurm.started({"C": dependency}, "A", "B", "C", A="COMPLETED", B="RUNNING")
+    assert "nothing to submit" in slurm.run("resume")
+    assert slurm.log() == []
+
+
+def test_waiting_job_that_can_never_start(slurm):
+    dep = {"ok": "afterok:A", "bad": "afternotok:A", "end": "afterany:ok:bad"}
+    slurm.started(dep, "A", "ok", "bad", "end", A="COMPLETED", ok="FAILED")
+    assert "skip    bad" in slurm.run("resume")
+    assert slurm.log() == ["scancel 103 102", "sbatch ok.sh",
+                           "sbatch --dependency=afterany:104 end.sh"]
+
+
+def test_only_a_job_that_can_never_start_is_left(slurm):
+    slurm.started({"bad": "afternotok:A"}, "A", "bad", A="COMPLETED")
+    assert "is cancelled" in slurm.run("resume")
+    assert slurm.log() == ["scancel 101"]
+    assert os.listdir("w.runs") == ["run-001.yaml"]
+    assert "nothing to submit" in slurm.run("resume")
+
+
+def test_parsable_from_an_older_version_is_no_change(slurm):
+    slurm.write("jobs: {A: 'sbatch -p x --parsable A.sh'}\n")
+    slurm.run("submit")
+    slurm.set(A="COMPLETED")
+    path = "w.runs/run-001.yaml"
+    with open(path) as fid:
+        text = fid.read()
+    write(path, text.replace("sbatch --parsable -p", "sbatch -p"))
+    assert "changed" not in slurm.run("resume")
+
+
+def test_waiting_job_with_aftercorr_is_kept(slurm):
+    # its other tasks can still start
+    write("slurm/100", "PENDING")
+    slurm.started({"B": "aftercorr:100"}, "B")
+    write("slurm/100", "100_1|COMPLETED\n100_2|FAILED")
+    assert "keep    B" in slurm.run("resume")
+    assert slurm.log() == []
+
+
+def test_job_that_slurm_requeued(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETED", B="PREEMPTED")
+    write("requeued", "101")
+    assert "keep    B" in slurm.run("resume")
+    assert slurm.log() == []
+
+
+def test_external_job_unknown_to_slurm(slurm):
+    write("slurm/100", "RUNNING")
+    slurm.started({"B": "afterok:100", "C": "afterok:B"}, "B", "C", B="FAILED")
+    write("slurm/100", "")
+    assert "no record of: 100" in slurm.run("resume", ok=False)
+    assert slurm.log() == []  # C must not be cancelled
+
+
+def test_two_resumes_at_the_same_time(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETED", B="FAILED")
+    first, second = Suite.load_yaml("w.yaml"), Suite.load_yaml("w.yaml")
+    plan = second.plan_resume()
+    first.resume()
+    slurm.log()
+    with pytest.raises(ValueError, match="run-002.yaml"):
+        second.resume(plan=plan)
+    assert slurm.log() == []
+
+
+def test_resume_while_another_one_is_starting(slurm):
+    slurm.started(CHAIN, "A", "B", "C", A="COMPLETED", B="FAILED")
+    write("w.runs/run-002.yaml", "")  # reserved, no job submitted yet
+    assert "run-002.yaml" in slurm.run("resume", ok=False)
+    assert slurm.log() == []
+
+
+def test_sbatch_wait_with_a_failing_job(slurm):
+    slurm.write("jobs: {A: 'sbatch --wait A.sh'}\n")
+    slurm.run("submit")
+    assert Suite.load_yaml("w.yaml").job_ids == {"A": "100"}
+
+
+def test_task_that_the_array_does_not_have(slurm):
+    rows = "\n".join(f"ID_{i}|COMPLETED" for i in range(1, 6))
+    slurm.started({}, "A", A=rows)
+    slurm.write("jobs: {A: A.sh, B: B.sh}\ndependency: {B: 'afterok:A_7'}\n")
+    assert "A_7" in slurm.run("resume", ok=False)
+    assert slurm.log() == []
+    slurm.write("jobs: {A: A.sh, B: B.sh}\ndependency: {B: 'afterok:A_05'}\n")
+    slurm.run("resume")
+    assert slurm.log() == ["sbatch B.sh"]
+
+
+def test_parsable_among_the_arguments_of_the_script():
+    job = Workflow({}, {"A": "sbatch A.sh --parsable"}).jobs["A"]
+    assert job.sbatch() == ["sbatch", "--parsable", "A.sh", "--parsable"]
+
+
+def test_short_form_of_the_dependency_flag():
+    with pytest.raises(ValueError, match="its own --dependency"):
+        Workflow({"B": "afterok:A"}, {"A": "A.sh", "B": "sbatch --depend=afterok:9 B.sh"})

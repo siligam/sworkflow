@@ -5,6 +5,14 @@
 **Fixed**
 
 - `resume` looks at the single task when a job waits for one task of a job array, e.g. `afterok:A_1`. Before, it only looked at the whole array: while other tasks were still running, it submitted the job with a dependency on a task that was already over, which Slurm can reject. Found and first fixed by [@OpenDeernet](https://github.com/OpenDeernet) in [#18](https://github.com/siligam/sworkflow/pull/18).
+- `resume` could submit a job although its old one was still active: when the job was renamed or removed in the workflow file, when it started just before it was cancelled, when Slurm had put it back into the queue by itself, or when `resume` ran twice at the same time.
+- `resume` cancels the last job of a chain first. Before, a job with `afterany` could start as soon as the one before it was cancelled.
+- `resume` ran a job with an either/or dependency (`afterok:A?afterok:B`) again although one of the conditions was already met.
+- `resume` replaces a waiting job if its dependency in the workflow file has changed. Before, it kept waiting for the old one.
+- `resume` cancels waiting jobs that can't start any more. Before, other jobs could end up waiting for them forever.
+- `resume` refuses, before it cancels anything, if Slurm doesn't know an existing job named in a dependency, or if a job array doesn't have the task a job waits for.
+- A job submitted with `sbatch --wait` is recorded even if it fails.
+- A `--parsable` among the arguments of a job script no longer keeps sworkflow from adding its own, and a shortened `--depend=` in a command is noticed.
 
 ## 0.3.0
 

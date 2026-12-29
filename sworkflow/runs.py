@@ -78,9 +78,20 @@ class Run:
 
         Called before the first job is submitted, so that a folder without
         write access is noticed while nothing has happened yet.
+
+        Args:
+            resumes: Name of the run file that is resumed.
+
+        Raises:
+            ValueError: If there is a newer run than the resumed one.
         """
         os.makedirs(folder(filename), exist_ok=True)
         paths = _paths(filename)
+        if resumes and os.path.basename(paths[-1]) != resumes:
+            raise ValueError(
+                f"{paths[-1]} is newer than the run to resume. Is another resume "
+                "running? If not, and the file is empty, delete it"
+            )
         number = int(_NAME.search(paths[-1])[1]) + 1 if paths else 1
         path = os.path.join(folder(filename), f"run-{number:03d}.yaml")
         with open(path, "x"):  # fails if someone else took the number just now

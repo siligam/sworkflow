@@ -98,8 +98,16 @@ class Slurm:
 
     def submit(self, name: str, command: list) -> str:
         """Submit a job and return its ID."""
-        out = sp.check_output(command).decode("utf-8").strip()
+        failure = None
+        try:
+            out = sp.check_output(command)
+        except sp.CalledProcessError as e:
+            # `sbatch --wait` ends with the exit code of the job
+            out, failure = e.output or b"", e
+        out = out.decode("utf-8").strip()
         job_id = out.split(";")[0]  # "jobid;cluster" on a multi-cluster setup
+        if failure and not job_id.isdigit():
+            raise failure
         if not job_id.isdigit():
             raise ValueError(f"no job ID in the answer of sbatch for '{name}': {out!r}")
         return job_id
