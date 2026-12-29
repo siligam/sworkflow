@@ -9,7 +9,7 @@ long_description = (here / "README.md").read_text(encoding="utf-8")
 
 setup(
     name="sworkflow-hpc",
-    version="0.3.1",
+    version="0.3.2",
     description="Define Slurm job workflows in YAML or Python: check, submit, resume and cancel them with one command",
     long_description=long_description,
     long_description_content_type="text/markdown",
