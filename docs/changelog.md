@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+
+- `flow.yaml` and `flow.yml` in the same folder no longer mix up their runs. Before, `status`, `resume` and `cancel` used the last run of either file. They still share the folder `flow.runs/`, but each run now names its workflow file. Runs from older versions don't, and count for both.
+
 ## 0.3.1
 
 **Fixed**

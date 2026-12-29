@@ -47,7 +47,7 @@ This needs the Graphviz `dot` executable; from Python use `Suite.visualize(as_as
 
 ## `sworkflow submit`
 
-Submit all jobs to Slurm in dependency order. The job IDs go into a new file in the folder `<workflow-name>.runs`, e.g. `workflow.runs/run-001.yaml`, together with the commands and the time. The workflow file itself is not changed.
+Submit all jobs to Slurm in dependency order. The job IDs go into a new file in the folder `<workflow-name>.runs`, e.g. `workflow.runs/run-001.yaml`, together with the name of the workflow file, the commands and the time. The workflow file itself is not changed.
 
 ```bash
 sworkflow -f workflow.yaml submit [--dry-run] [--force]
