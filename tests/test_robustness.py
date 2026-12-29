@@ -8,6 +8,7 @@ import yaml
 from click.testing import CliRunner
 
 from sworkflow import Suite, cli
+from sworkflow.runs import Run
 
 WORKFLOW = """\
 # my pipeline, please keep this comment
@@ -142,11 +143,47 @@ def test_run_file_content(run):
     fake("sbatch", "echo 42")
     run("-f", "w.yaml", "submit")
     content = yaml.safe_load(read("w.runs/run-001.yaml"))
+    assert content["workflow"] == "w.yaml"
     assert content["submitted"]
     assert content["jobs"]["analyse"] == {
         "id": "42",
         "command": "sbatch --parsable --dependency=afterok:42 analyse.sh",
     }
+
+
+def test_yaml_and_yml_keep_their_own_runs(run):
+    write("jobs: {a: a.sh}\n", "w.yaml")
+    write("jobs: {a: a.sh}\n", "w.yml")
+    fake("sbatch", "echo 1")
+    assert run("-f", "w.yaml", "submit").exit_code == 0
+    fake("sbatch", "echo 2")
+    # not refused as a second submit of the same workflow
+    result = run("-f", "w.yml", "submit")
+    assert result.exit_code == 0, result.output
+    assert sorted(os.listdir("w.runs")) == ["run-001.yaml", "run-002.yaml"]
+    assert Suite.load_yaml("w.yaml").job_ids == {"a": "1"}
+    assert Suite.load_yaml("w.yml").job_ids == {"a": "2"}
+
+
+def test_resume_ignores_a_newer_run_of_the_other_file(run):
+    write("jobs: {a: a.sh}\n", "w.yaml")
+    write("jobs: {a: a.sh}\n", "w.yml")
+    fake("sbatch", "echo 1")
+    run("-f", "w.yaml", "submit")
+    run("-f", "w.yml", "submit")
+    first = Run.create("w.yaml", resumes="run-001.yaml")
+    assert first.path == os.path.join("w.runs", "run-003.yaml")
+    first.add("a", "3", ["sbatch", "a.sh"])
+    with pytest.raises(ValueError, match="run-003.yaml"):
+        Run.create("w.yaml", resumes="run-001.yaml")
+
+
+def test_run_from_an_older_version_without_the_workflow_name(run):
+    write("jobs: {a: a.sh}\n", "w.yml")
+    os.mkdir("w.runs")
+    write("jobs: {a: {id: '7', command: sbatch a.sh}}\n", "w.runs/run-001.yaml")
+    assert Suite.load_yaml("w.yml").job_ids == {"a": "7"}
+    assert run("-f", "w.yml", "submit").exit_code == 1  # still refused
 
 
 def test_answer_without_a_job_id_is_a_clean_error(run):
