@@ -91,9 +91,12 @@ submit  train  FAILED
 replace postprocess  PENDING
 ```
 
-- A job that waits for a resubmitted job is submitted again too, even if it completed, because its result came from the old run.
-- If the old job is still waiting in the queue, it is cancelled first (`replace`). If it is already running, `resume` refuses and does nothing.
-- A job that can't start any more is skipped, e.g. `afternotok:A` when `A` completed.
+- A job that waits for a resubmitted job is submitted again too, even if it completed, because its result came from the old run. With `?` (one condition is enough) it stays as it is if a job that is kept already meets a condition.
+- If the old job is still waiting in the queue, it is cancelled first (`replace`). If it is already running, `resume` refuses and does nothing. If it starts in the very moment it should be cancelled, `resume` stops before submitting anything.
+- A waiting job is also replaced if you changed its entry under `dependency`.
+- A job that can't start any more is skipped, e.g. `afternotok:A` when `A` completed. If it is still waiting in the queue, it is cancelled.
+- If you removed or renamed a job in the workflow file while its old Slurm job is still active, `resume` refuses and names it.
+- If the workflow was resumed somewhere else in the meantime, `resume` refuses.
 - A job array is submitted again as a whole, once all its tasks are over and at least one failed.
 - A completed or active job is kept even if you changed its command in the workflow file. `resume` points this out; use `--rerun` to submit it again. A change inside the script itself is not noticed.
 - If Slurm has no record of a job, `resume` refuses rather than guess. This happens in the first moments after submitting, or when the accounting record has expired. If you are sure the job is not running, name it with `--rerun`.

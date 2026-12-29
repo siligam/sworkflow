@@ -11,6 +11,7 @@ import re
 import shlex
 from dataclasses import dataclass, replace
 from graphlib import TopologicalSorter
+from itertools import takewhile
 from typing import Callable, Optional
 
 CONDITIONS = {
@@ -198,7 +199,9 @@ class Job:
         if at is None:
             parts.insert(0, "sbatch")
             at = 0
-        extra = [] if "--parsable" in parts else ["--parsable"]
+        # only right after sbatch: further on it can belong to the user's script
+        options = takewhile(lambda p: p.startswith("-"), parts[at + 1 :])
+        extra = [] if "--parsable" in options else ["--parsable"]
         if dependency:
             extra.append(f"--dependency={dependency}")
         parts[at + 1 : at + 1] = extra
@@ -252,7 +255,7 @@ class Workflow:
                 parts = shlex.split(command)
             except ValueError as e:
                 raise ValueError(f"command of '{name}': {e}") from None
-            if name in parsed and _has_dependency_flag(parts):
+            if name in parsed and has_dependency_flag(parts):
                 raise ValueError(
                     f"job '{name}' has its own --dependency flag and an "
                     "entry under 'dependency'; use only one"
@@ -278,15 +281,17 @@ def _demo_names(dependency):
     return names
 
 
-def _has_dependency_flag(parts):
+def has_dependency_flag(parts):
     """Tell whether an sbatch command sets its own ``--dependency``.
 
-    A plain ``-d`` counts only in front of a Slurm condition, since it can also
-    be an argument of the user's script (``job.sh -d data``).
+    ``sbatch`` also takes a shortened form, e.g. ``--depend``. A plain ``-d``
+    counts only in front of a Slurm condition, since it can also be an argument
+    of the user's script (``job.sh -d data``).
     """
     condition = re.compile(r"-d(after\w*:|singleton)")
     for part, following in zip(parts, [*parts[1:], ""]):
-        if part == "--dependency" or part.startswith("--dependency="):
+        flag = part.partition("=")[0]
+        if len(flag) >= len("--dep") and "--dependency".startswith(flag):
             return True
         if condition.match(part + following if part == "-d" else part):
             return True

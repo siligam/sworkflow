@@ -173,6 +173,17 @@ class Suite:
         if not slurm.has_accounting():
             raise ValueError("sacct not found on PATH, can't ask Slurm for the job states")
         workflow = self.workflow()
+        active = slurm.active()
+        lost = [
+            f"{name} ({job_id})"
+            for name, job_id in self.job_ids.items()
+            if name not in workflow.jobs and job_id in active
+        ]
+        if lost:
+            raise ValueError(
+                f"not in the workflow file any more, but still active: {', '.join(lost)}. "
+                "Wait until it has finished, or cancel it with scancel"
+            )
         ids = [self.job_ids[name] for name in workflow.jobs if name in self.job_ids]
         for job in workflow:
             references = job.dependency.references if job.dependency else []
@@ -180,9 +191,15 @@ class Suite:
         run = Run.latest(self.filename) if self.filename else None
         records = run.jobs if run and run.job_ids == self.job_ids else {}
         commands = {n: job["command"] for n, job in records.items() if "command" in job}
-        return plan_resume(
-            workflow, self.job_ids, slurm.states(ids, include_tasks=True), rerun, commands
-        )
+        states = slurm.states(ids, include_tasks=True)
+        for job_id, state in active.items():
+            # Slurm can put e.g. a preempted job back into the queue by itself
+            if job_id in states and states[job_id].failed:
+                states = {
+                    i: s for i, s in states.items() if not i.startswith(f"{job_id}_")
+                }
+                states[job_id] = state
+        return plan_resume(workflow, self.job_ids, states, rerun, commands)
 
     def resume(self, dry_run=False, rerun=(), plan=None):
         """Submit what failed or is missing in the last run.
@@ -203,17 +220,18 @@ class Suite:
             the ones that were submitted.
 
         Raises:
-            ValueError: If there is no earlier run, if Slurm doesn't know the
-                state of a job, or if a job that has to be replaced is running.
+            ValueError: If there is no earlier run or a newer one, if Slurm
+                doesn't know the state of a job, or if a job that has to be
+                replaced is running.
         """
         plan = plan or self.plan_resume(rerun)
-        if not plan.submit:
+        if not (plan.submit or plan.cancel):
             return self.job_ids
         return self._execute(
             self.workflow(),
             plan.submit,
             kept={n: i for n, i in self.job_ids.items() if n not in plan.submit},
-            cancel=list(plan.cancel.values()),
+            cancel=plan.cancel,
             dry_run=dry_run,
         )
 
@@ -251,7 +269,7 @@ class Suite:
                 raise ValueError(f"not cancelled: {', '.join(left)}\n{complaint}")
         return jobs
 
-    def _execute(self, workflow, to_submit, kept=None, cancel=(), dry_run=False):
+    def _execute(self, workflow, to_submit, kept=None, cancel=None, dry_run=False):
         """Cancel and submit jobs, recording each one as soon as it has an ID."""
         slurm = DryRun() if dry_run else Slurm()
         job_ids = {n: i for n, i in (kept or {}).items() if n in workflow.jobs}
@@ -262,6 +280,11 @@ class Suite:
             filename = self.filename or "submit.yaml"
             before = Run.latest(filename) if kept is not None else None
             if before and before.job_ids != self.job_ids:
+                if self.filename:
+                    raise ValueError(
+                        f"{before.path} is newer than the run to resume. Was the "
+                        "workflow resumed somewhere else just now?"
+                    )
                 before = None  # the record of some other workflow
             run = Run.create(filename, before and os.path.basename(before.path))
             for name, job_id in job_ids.items():
@@ -270,7 +293,21 @@ class Suite:
         submitted = 0
         try:
             if cancel:
-                slurm.cancel_pending(cancel)
+                # the last one first: with `afterany` a job could start as soon as
+                # the one before it is cancelled
+                slurm.cancel_pending(list(cancel.values())[::-1])
+                active = {} if dry_run else slurm.active()
+                started = [
+                    f"{name} ({job_id})"
+                    for name, job_id in cancel.items()
+                    if job_id in active and not active[job_id].pending
+                ]
+                if started:
+                    raise ValueError(
+                        f"started before it could be cancelled: {', '.join(started)}. "
+                        "Nothing was submitted. Wait until it has finished, or cancel "
+                        "it with scancel, then resume again"
+                    )
             for name, dependency in to_submit.items():
                 waits_for = dependency.render(job_ids) if dependency else ""
                 command = workflow.jobs[name].sbatch(waits_for)

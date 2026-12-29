@@ -5,7 +5,7 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass, field
 
-from .model import NeverMet
+from .model import Dependency, NeverMet, has_dependency_flag
 from .slurm import JobState
 
 
@@ -16,7 +16,8 @@ class ResumePlan:
     Attributes:
         submit: Maps the jobs to submit to what they still have to wait for
             (a :class:`~sworkflow.model.Dependency`, or ``None``).
-        cancel: Waiting jobs of the earlier run that are replaced, name to ID.
+        cancel: Waiting jobs of the earlier run that are replaced or can't
+            start any more, name to ID.
         keep: Jobs that are done or still active and stay as they are.
         skip: Jobs that can't start any more, e.g. ``afternotok:A`` when ``A``
             completed.
@@ -35,15 +36,49 @@ class ResumePlan:
 
 def _is_changed(job, submitted):
     """Compare a job with the full ``sbatch`` command it was submitted with."""
-    now = job.sbatch()
-    then = shlex.split(submitted)
+    # who added --parsable, and how often, makes no difference
+    now = [p for p in job.sbatch() if p != "--parsable"]
+    then = [p for p in shlex.split(submitted) if p != "--parsable"]
     if then == now:
         return False
     # without the job IDs that sworkflow put in
-    added = next((p for p in then if p.startswith("--dependency=")), None)
+    added = _submitted_dependency(then)
     if added:
-        then.remove(added)
+        then.remove(f"--dependency={added}")
     return then != now
+
+
+def _submitted_dependency(command):
+    """Return the value of ``--dependency`` in a list of arguments, or ``""``."""
+    flag = "--dependency="
+    return next((p[len(flag) :] for p in command if p.startswith(flag)), "")
+
+
+def _waits_for_the_same(job, waits_for, submitted, job_ids, is_met):
+    """Tell whether a waiting job still waits for what the workflow file says.
+
+    Args:
+        waits_for: What is left of the dependency in the workflow file.
+        submitted: The ``sbatch`` command the job was submitted with.
+    """
+    if has_dependency_flag(job.sbatch()):
+        return True  # not from sworkflow; see _is_changed
+    then = _submitted_dependency(shlex.split(submitted))
+    try:
+        then = Dependency.parse(then, ()).reduce(is_met) if then else None
+    except NeverMet:
+        return False
+    return _parts(then, job_ids) == _parts(waits_for, job_ids)
+
+
+def _parts(dependency, job_ids):
+    """Return the single conditions of a dependency, to compare two of them."""
+    if dependency is None:
+        return set(), False
+    parts = {
+        (c.kind, r.render(job_ids)) for c in dependency.conditions for r in c.references
+    } | {(c.kind, "") for c in dependency.conditions if not c.references}
+    return parts, dependency.any_of and len(parts) > 1
 
 
 def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePlan:
@@ -51,7 +86,8 @@ def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePla
 
     A job is submitted if it failed, was never submitted, is listed in
     ``rerun``, or waits for a job that is submitted again (its result would
-    come from the old run).
+    come from the old run). A job that is still waiting is also replaced if its
+    dependency in the workflow file has changed.
 
     Args:
         workflow: The :class:`~sworkflow.model.Workflow`.
@@ -62,8 +98,8 @@ def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePla
             as far as they are known.
 
     Raises:
-        ValueError: If Slurm doesn't know a job, or a job that has to be
-            replaced is running.
+        ValueError: If Slurm doesn't know a job or an array task, or a job that
+            has to be replaced is running.
     """
     wrong = [name for name in rerun if name not in workflow.jobs]
     if wrong:
@@ -80,11 +116,19 @@ def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePla
         else:  # kept, or skipped and possibly never submitted
             job_id = job_ids.get(reference.name)
             state = plan.states.get(reference.name, JobState("CANCELLED"))
+            if reference.name in plan.skip and reference.name in plan.cancel:
+                state = JobState("CANCELLED")  # going to be
         if reference.task and state is not None:
             if reference.delay and not state.finished:
                 return None  # the state doesn't tell when the task started
             # a single task can be over while its array is still active
-            state = states.get(f"{job_id}{reference.task}", state)
+            task = f"{job_id}_{int(reference.task[1:])}"
+            if task not in states and any(i.startswith(f"{job_id}_") for i in states):
+                raise ValueError(
+                    f"job array {job_id} has no task {reference.name}{reference.task}; "
+                    "if the array has changed, submit it again with --rerun"
+                )
+            state = states.get(task, state)
         if state is None or not state.finished:
             return None
         if kind in ("afterok", "aftercorr"):
@@ -101,16 +145,33 @@ def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePla
         elif name in job_ids and name not in rerun:
             unknown.append(name)
             continue
-        outdated = any(p in plan.submit for p in job.predecessors)
-        if state and not (state.failed or outdated or name in rerun):
-            plan.keep.append(name)
-            if commands and name in commands and _is_changed(job, commands[name]):
-                plan.changed.append(name)
-            continue
+        submitted = (commands or {}).get(name)
+        never = False
+        waits_for = None
         try:
             waits_for = job.dependency and job.dependency.reduce(is_met)
         except NeverMet:
+            never = True
+        outdated = any(p in plan.submit for p in job.predecessors)
+        if outdated and job.dependency.any_of and waits_for is None:
+            outdated = False  # one of the others is enough
+        keep = state and not (state.failed or outdated or name in rerun)
+        if keep and state.pending:
+            if never:
+                # with aftercorr some of the tasks may still start
+                kinds = {c.kind for c in job.dependency.conditions}
+                keep = "aftercorr" in kinds
+            elif submitted:
+                keep = _waits_for_the_same(job, waits_for, submitted, job_ids, is_met)
+        if keep:
+            plan.keep.append(name)
+            if submitted and _is_changed(job, submitted):
+                plan.changed.append(name)
+            continue
+        if never:
             plan.skip.append(name)
+            if state and state.pending:
+                plan.cancel[name] = job_ids[name]
             continue
         if state and not state.finished:
             if not state.pending:
@@ -119,6 +180,18 @@ def plan_resume(workflow, job_ids, states, rerun=(), commands=None) -> ResumePla
                 plan.cancel[name] = job_ids[name]
         plan.submit[name] = waits_for
 
+    external = [
+        r.name
+        for waits_for in plan.submit.values()
+        for r in (waits_for.references if waits_for else [])
+        if r.external and r.name not in states
+    ]
+    if external:
+        raise ValueError(
+            f"Slurm has no record of: {', '.join(dict.fromkeys(external))}. Just "
+            "submitted? Then try again in a moment. If it is over, take it out of the "
+            "dependency in the workflow file"
+        )
     if unknown:
         raise ValueError(
             f"Slurm has no record of: {', '.join(unknown)}. Just submitted? Then try "
