@@ -7,12 +7,16 @@ Like the real one, the fake sbatch rejects a dependency on a job that is over
 import os
 import stat
 import sys
+from unittest.mock import patch
 
 import pytest
 import yaml
 from click.testing import CliRunner
 
 from sworkflow import Suite, cli
+from sworkflow.model import Workflow
+from sworkflow.resume import plan_resume
+from sworkflow.slurm import Slurm
 
 HEAD = f"#!{sys.executable}\nimport os, re, sys\nargs = sys.argv[1:]\n"
 
@@ -438,3 +442,58 @@ def test_resume_after_completed_external_array_task(slurm):
         fid.write("100_1|COMPLETED\n100_2|FAILED")
     slurm.run("resume")
     assert slurm.log() == ["sbatch B.sh"]
+
+
+def test_delay_after_a_task_of_a_finished_array(slurm):
+    slurm.started({"B": "after:A_1+10"}, "A", "B",
+                  A="ID_1|COMPLETED\nID_2|COMPLETED", B="FAILED")
+    slurm.run("resume")
+    assert slurm.log() == ["sbatch B.sh"]
+
+
+def test_task_of_an_array_that_was_cancelled_as_a_group(slurm):
+    # A can't start, so Slurm cancelled it before any task had its own row
+    slurm.started({"A": "afternotok:P", "B": "afterok:A_1"}, "P", "A", "B",
+                  P="COMPLETED", A="ID_[1-5]|CANCELLED by 0", B="CANCELLED by 0")
+    assert "skip    B" in slurm.run("resume")
+    assert slurm.log() == []
+
+
+# What becomes of B, which waits for task 1 of an array: it starts at once
+# ("go"), still has to wait ("wait") or can't start any more ("skip").
+TASK_1 = {
+    #                    afterok afternotok afterany  after   after+10
+    "1|COMPLETED":      ("go",   "skip",    "go",     "go",   "wait"),
+    "1|FAILED":         ("skip", "go",      "go",     "go",   "wait"),
+    "[1,3]|CANCELLED":  ("skip", "go",      "go",     "go",   "wait"),
+    "1|RUNNING":        ("wait", "wait",    "wait",   "wait", "wait"),
+    "[1,3]|PENDING":    ("wait", "wait",    "wait",   "wait", "wait"),
+}
+KINDS = ("afterok:{}_1", "afternotok:{}_1", "afterany:{}_1", "after:{}_1", "after:{}_1+10")
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("rest", ["RUNNING", "PENDING", "COMPLETED", "FAILED"])
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("task", TASK_1)
+def test_waiting_for_one_task(task, kind, rest, external):
+    dependency = kind.format("100" if external else "A")
+    jobs = {"B": "B.sh"} if external else {"A": "A.sh", "B": "B.sh"}
+    rows = f"100_{task}\n100_2|{rest}\n101|FAILED\n".encode()
+    with patch("subprocess.check_output", return_value=rows):
+        states = Slurm().states(["100", "101"], include_tasks=True)
+    plan = plan_resume(Workflow({"B": dependency}, jobs), {"A": "100", "B": "101"}, states)
+
+    expected = TASK_1[task][KINDS.index(kind)]
+    if states["100"].finished:
+        if not external and states["100"].failed:
+            expected = "wait"  # for the new array
+        elif kind.endswith("+10"):
+            expected = "go"
+    if expected == "skip":
+        assert plan.skip == ["B"]
+    else:
+        left = plan.submit["B"]
+        assert (left and left.render({"A": "100"})) == (
+            kind.format("100") if expected == "wait" else None
+        )

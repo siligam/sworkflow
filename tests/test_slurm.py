@@ -74,4 +74,7 @@ def test_states_can_include_exact_array_task_ids():
         "12": "3 PENDING, 1 COMPLETED, 1 FAILED",
         "12_1": "COMPLETED",
         "12_2": "FAILED",
+        "12_3": "PENDING",
+        "12_4": "PENDING",
+        "12_5": "PENDING",
     }
