@@ -151,9 +151,8 @@ class Slurm:
         """Ask ``sacct`` for the states.
 
         Args:
-            include_tasks: Also include separately reported array tasks, keyed by
-                their full IDs (e.g. ``"12_3"``). Grouped pending tasks need not
-                be expanded: their individual outcomes are not known yet.
+            include_tasks: Also give the state of each array task, under its
+                full ID (e.g. ``"12_3"``).
 
         Returns:
             Maps job IDs to :class:`JobState`. IDs unknown to Slurm are missing.
@@ -161,12 +160,10 @@ class Slurm:
         rows_by_job = self._sacct(job_ids, "jobid,state")
         states = {i: state_of(rows) for i, rows in rows_by_job.items()}
         if include_tasks:
-            rows_by_task = {}
-            for rows in rows_by_job.values():
+            for job_id, rows in rows_by_job.items():
                 for row in rows:
-                    if re.fullmatch(r"\d+_\d+", row.id):
-                        rows_by_task.setdefault(row.id, []).append(row)
-            states.update({i: state_of(rows) for i, rows in rows_by_task.items()})
+                    for number in _task_numbers(row.id):
+                        states[f"{job_id}_{number}"] = JobState(row.state)
         return states
 
     def tasks(self, job_ids) -> dict:
@@ -227,17 +224,21 @@ class DryRun(Slurm):
 
 def state_of(tasks) -> JobState:
     """Combine the rows of one job."""
-    return JobState(*(t.state for t in tasks for _ in range(_tasks(t.id))))
+    # a plain job has no task numbers and counts once
+    return JobState(*(t.state for t in tasks for _ in _task_numbers(t.id) or [0]))
 
 
-def _tasks(row_id):
-    """Count the tasks in a row; waiting ones share a row: ``12_[1-3,7-9:2%4]``."""
-    match = re.search(r"_\[([\d,:-]+)(%\d+)?\]$", row_id)
+def _task_numbers(row_id) -> list:
+    """List the array tasks in a row, none for a plain job.
+
+    Tasks that never started share a row: ``12_[1-3,7-9:2%4]``.
+    """
+    match = re.search(r"_(?:(\d+)|\[([\d,:-]+)(?:%\d+)?\])$", row_id)
     if not match:
-        return 1
-    count = 0
-    for part in match[1].split(","):
+        return []
+    numbers = []
+    for part in (match[1] or match[2]).split(","):
         span, _, step = part.partition(":")
         first, _, last = span.partition("-")
-        count += len(range(int(first), int(last or first) + 1, int(step or 1)))
-    return count
+        numbers += range(int(first), int(last or first) + 1, int(step or 1))
+    return numbers

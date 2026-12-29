@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+
+- `resume` looks at the single task when a job waits for one task of a job array, e.g. `afterok:A_1`. Before, it only looked at the whole array: while other tasks were still running, it submitted the job with a dependency on a task that was already over, which Slurm can reject. Found and first fixed by [@OpenDeernet](https://github.com/OpenDeernet) in [#18](https://github.com/siligam/sworkflow/pull/18).
+
 ## 0.3.0
 
 **New**
