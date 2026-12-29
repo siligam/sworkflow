@@ -147,13 +147,27 @@ class Slurm:
     def has_accounting() -> bool:
         return shutil.which("sacct") is not None
 
-    def states(self, job_ids) -> dict:
+    def states(self, job_ids, *, include_tasks=False) -> dict:
         """Ask ``sacct`` for the states.
+
+        Args:
+            include_tasks: Also include separately reported array tasks, keyed by
+                their full IDs (e.g. ``"12_3"``). Grouped pending tasks need not
+                be expanded: their individual outcomes are not known yet.
 
         Returns:
             Maps job IDs to :class:`JobState`. IDs unknown to Slurm are missing.
         """
-        return {i: state_of(rows) for i, rows in self._sacct(job_ids, "jobid,state").items()}
+        rows_by_job = self._sacct(job_ids, "jobid,state")
+        states = {i: state_of(rows) for i, rows in rows_by_job.items()}
+        if include_tasks:
+            rows_by_task = {}
+            for rows in rows_by_job.values():
+                for row in rows:
+                    if re.fullmatch(r"\d+_\d+", row.id):
+                        rows_by_task.setdefault(row.id, []).append(row)
+            states.update({i: state_of(rows) for i, rows in rows_by_task.items()})
+        return states
 
     def tasks(self, job_ids) -> dict:
         """Ask ``sacct`` for the states, run times, exit codes and log files.

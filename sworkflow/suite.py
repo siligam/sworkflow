@@ -180,7 +180,9 @@ class Suite:
         run = Run.latest(self.filename) if self.filename else None
         records = run.jobs if run and run.job_ids == self.job_ids else {}
         commands = {n: job["command"] for n, job in records.items() if "command" in job}
-        return plan_resume(workflow, self.job_ids, slurm.states(ids), rerun, commands)
+        return plan_resume(
+            workflow, self.job_ids, slurm.states(ids, include_tasks=True), rerun, commands
+        )
 
     def resume(self, dry_run=False, rerun=(), plan=None):
         """Submit what failed or is missing in the last run.

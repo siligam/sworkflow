@@ -64,3 +64,14 @@ def test_no_ids_no_query():
 def test_job_state(names, finished, completed, failed):
     s = JobState(*names)
     assert (s.finished, s.completed, s.failed) == (finished, completed, failed)
+
+
+def test_states_can_include_exact_array_task_ids():
+    out = b"12_1|COMPLETED\n12_2|FAILED\n12_[3-5]|PENDING\n"
+    with patch("subprocess.check_output", return_value=out):
+        found = Slurm().states(["12"], include_tasks=True)
+    assert {i: str(s) for i, s in found.items()} == {
+        "12": "3 PENDING, 1 COMPLETED, 1 FAILED",
+        "12_1": "COMPLETED",
+        "12_2": "FAILED",
+    }
